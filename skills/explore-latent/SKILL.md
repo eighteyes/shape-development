@@ -219,7 +219,7 @@ Persist paths and findings under:
 
 ## Emitting the DAG (prose+dag mode)
 
-Two emit modes. [skills/flight-trajectory/dag-contract.md](file:///Users/god/ai/skills/flight-trajectory/dag-contract.md) is the schema authority — do not duplicate it here.
+Two emit modes. [skills/flight-trajectory/dag-contract.md](../flight-trajectory/dag-contract.md) is the schema authority — do not duplicate it here.
 
 - **prose** — default for terminal use. The PATH.md ledger and scout proposals as written.
 - **prose+dag** — default-on when an intent-shape doc is present **AND** unbounded forks remain on the frontier. Same prose output plus the structured `dag.json`. Use prose-only when the session is explicitly terminal (no downstream flight-trajectory handoff).
@@ -236,14 +236,14 @@ The deps-auditor validates:
 4. **Width report** — width == 1 across more than 5 consecutive nodes → chain-smell: auditor surfaces the question "is B truly blocked by A's artifact, or just narrated after it?" for each edge in the chain. Handoff blocked until the architect confirms or dissolves each flagged edge.
 5. **Cheap gates with `inviolate_touched ≠ ''`** are flagged suspect. Default is `expensive` — a cheap gate that touches an inviolate is almost certainly under-classified; promote to expensive or justify.
 
-**Per-field sourcing** (where the main loop finds each required field; [skills/flight-trajectory/dag-contract.md](file:///Users/god/ai/skills/flight-trajectory/dag-contract.md) field-provenance table is the authority for the full set):
+**Per-field sourcing** (where the main loop finds each required field; [skills/flight-trajectory/dag-contract.md](../flight-trajectory/dag-contract.md) field-provenance table is the authority for the full set):
 
 - `hypothesis` — scout brief states "the assumption this milestone validates"; copy verbatim from the scout's proposal
 - `mvt` — scout brief states "how to poke it cheaply"; copy verbatim; this is the HARD fidelity ceiling the engine enforces
 - `done_condition` — how the scout states "how you'll know this is done" (milestone acceptance test)
 - `mutates` — build-vs-probe split: pokes are read-only; build steps that write repo files are `true`
 - `context` — seed inventory refs (`.ai/latent/seeds.md`) plus armed-step context from PATH.md
-- `artifact` — the main loop picks `kind` from gate reversibility + hypothesis ([skills/flight-trajectory/dag-contract.md](file:///Users/god/ai/skills/flight-trajectory/dag-contract.md) field-provenance table is the authority): expensive gates default to `proto-buddy` when the hypothesis is web-testable, `file` for deliverables, `none` for decision-only gates. The engine writes gate-artifact `.html` tabs into `.ai/flight/<pathId>/artifacts/` before parking; the conductor never starts the server — it starts and stops it at harvest.
+- `artifact` — the main loop picks `kind` from gate reversibility + hypothesis ([skills/flight-trajectory/dag-contract.md](../flight-trajectory/dag-contract.md) field-provenance table is the authority): expensive gates default to `proto-buddy` when the hypothesis is web-testable, `file` for deliverables, `none` for decision-only gates. The engine writes gate-artifact `.html` tabs into `.ai/flight/<pathId>/artifacts/` before parking; the conductor never starts the server — it starts and stops it at harvest.
 
 ## Path memory & convergence
 
