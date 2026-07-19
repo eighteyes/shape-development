@@ -4,8 +4,9 @@
 // Responsibilities:
 //   - parse parti / inviolates / anti-shapes from the shape doc
 //   - probe each element × lens in parallel (haiku), one question + choices per pair
-//   - sift: deduplicate, filter already-answered, count genuinely new questions
-//   - return the curated batch; never decide anything — breadth only
+//   - sift: deduplicate, filter already-answered, cluster by concern, serve ≤10 from
+//     the hottest clusters (depth over breadth); name deferred clusters in held_concerns
+//   - return the curated batch; never decide anything
 
 export const meta = {
   name: 'shape-interrogator',
@@ -60,14 +61,14 @@ const PROBE = {
 
 const SIFT = {
   type: 'object',
-  required: ['questions', 'new_count', 'summary'],
+  required: ['questions', 'new_count', 'summary', 'held_concerns'],
   properties: {
     questions: {
-      type: 'array',
-      description: 'Deduped, non-answered questions worth presenting to the architect — preserve all fields verbatim',
+      type: 'array', maxItems: 10,
+      description: 'The served batch: at most 10 deduped questions from the hottest concern clusters, ordered by concern — preserve all probe fields verbatim',
       items: {
         type: 'object',
-        required: ['question', 'choices', 'element_type', 'element_index', 'lens', 'anchor'],
+        required: ['question', 'choices', 'element_type', 'element_index', 'lens', 'anchor', 'concern'],
         properties: {
           question:      { type: 'string' },
           choices:       { type: 'array', items: { type: 'object', required: ['label', 'what_changes'], properties: { label: { type: 'string' }, what_changes: { type: 'string' } } } },
@@ -75,10 +76,12 @@ const SIFT = {
           element_index: { type: 'integer' },
           lens:          { type: 'string' },
           anchor:        { type: 'string', description: 'grouping key: "${element_type}:${element_index}" — e.g. "inviolate:2"; board uses this to grey out sibling questions when their shared anchor is modified by a pick' },
+          concern:       { type: 'string', description: '2-4 word label for the tension cluster this question belongs to; questions sharing a concern appear adjacent on the board' },
         },
       },
     },
-    new_count:       { type: 'integer', description: 'Number of genuinely new, unanswered questions after dedup' },
+    held_concerns:   { type: 'array', items: { type: 'string' }, description: 'Concern clusters noticed this round but deliberately deferred to a later round — named so nothing is silently dropped' },
+    new_count:       { type: 'integer', description: 'Number of questions in the served batch (max 10)' },
     summary:         { type: 'string', description: 'One sentence: what territory this round covered and what tension surfaced most' },
     poke_candidates: {
       type: 'array',
@@ -110,7 +113,7 @@ if (!doc && docPath) {
 }
 
 if (!doc || typeof doc !== 'string') {
-  return { questions: [], new_count: 0, summary: 'missing required arg: doc', round, stats: { elements: 0, pairs_probed: 0, raw_probes: 0, new_questions: 0 } }
+  return { questions: [], new_count: 0, summary: 'missing required arg: doc', held_concerns: [], round, stats: { elements: 0, pairs_probed: 0, raw_probes: 0, new_questions: 0 } }
 }
 
 // ---- Parse shape doc into elements ----
@@ -240,23 +243,27 @@ YOUR JOB — in this order:
 3. Drop near-duplicates of questions the architect has already declined (see PREVIOUSLY DECLINED above)
 4. Deduplicate: if two questions probe the same tension, keep the sharper, more specific one
 5. Separate EMPIRICAL questions (feel-tests: "would this land emotionally?", "does this feel right?", "would users prefer X or Y?") into poke_candidates — route those to a prototype/poke list, not the board
-6. Preserve all surviving board-destined questions VERBATIM — do not rewrite them
-7. Set new_count to the number of surviving board questions (excluding poke_candidates)
-8. Write a one-sentence summary of what territory this round covered and what tension surfaced most
+6. CLUSTER the survivors by concern — the underlying tension they probe, not the element or lens they came from. Give each cluster a 2-4 word concern label.
+7. SELECT depth over breadth: pick the 1-3 hottest concern clusters — the tensions most load-bearing for this shape RIGHT NOW — and serve AT MOST 10 questions total, drawn from those clusters, ordered so questions sharing a concern sit adjacent. Answering questions costs the architect real effort; a tight batch on the deepest tensions beats a wide scatter. Concerns you noticed but did not serve go in held_concerns by name — later rounds pick them up; nothing is silently dropped.
+8. Within the served batch, prefer the most PRECISE questions — ones whose answer pins down a specific boundary or wording, not ones inviting an essay.
+9. Preserve all served questions VERBATIM — do not rewrite them; add only the concern label
+10. Set new_count to the number of served questions (max 10, excluding poke_candidates)
+11. Write a one-sentence summary of what territory this round covered and what tension surfaced most
 
 Do NOT generate new questions. Do NOT reorder choices. Preserve all fields exactly.
 Structured output only.`,
-  { schema: SIFT, label: 'sift', phase: 'Sift' }
+  { schema: SIFT, label: 'sift', phase: 'Sift', effort: 'high' }
 )
 
-const out = sifted || { questions: [], new_count: 0, summary: 'sift agent returned null' }
+const out = sifted || { questions: [], new_count: 0, summary: 'sift agent returned null', held_concerns: [] }
 
-log(`Sift done: ${out.new_count} new questions — ${out.summary}`)
+log(`Sift done: ${out.new_count} served (max 10) — held concerns: ${(out.held_concerns || []).join(', ') || 'none'} — ${out.summary}`)
 
 return {
   questions:       out.questions,
   new_count:       out.new_count,
   summary:         out.summary,
+  held_concerns:   out.held_concerns || [],
   poke_candidates: out.poke_candidates || [],
   round,
   stats: {

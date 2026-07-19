@@ -100,8 +100,17 @@ pruned_branch:
 1. List only nodes whose artifact or proven fact this node literally cannot start without.
 2. Narrative order ("A runs before B so B reads better") is not a dependency. Omit the edge.
 3. Same-file writers MUST be ordered via depends_on — parallel file mutators conflict.
-4. Non-file writers that happen to precede this node need no depends_on edge unless #1 applies.
-5. **Chain-smell:** width == 1 across more than 5 consecutive nodes = every node is listed as
+   Note: `mutates:bool` is invisible to the auditor (no file list), so THIS is an
+   authoring-time obligation the DAG author must self-enforce: before emitting, list which
+   legs write each shared source file and chain them, or designate one owner leg for that file.
+4. **Sequential-resource allocators MUST be ordered too** — legs that each mint the next number
+   in a shared sequence (migration files `NNNN_*.sql`, port numbers, fixture ids) collide exactly
+   like same-file writers: parallel legs blind to each other all allocate the same number. Chain
+   them via depends_on, or designate ONE leg to own that resource (e.g. one leg writes all
+   migrations for the wave). Renumber-at-integration is the fallback, not the plan. (Earned:
+   ele-resurrection trunk, 4 legs each wrote `0009_*.sql` — 3ab36f62.)
+5. Non-file writers that happen to precede this node need no depends_on edge unless #1 applies.
+6. **Chain-smell:** width == 1 across more than 5 consecutive nodes = every node is listed as
    dependent on the prior. The validator flags this and blocks handoff until the architect
    confirms each edge is a genuine artifact dependency ("is B truly blocked by A's artifact,
    or just narrated after it?").

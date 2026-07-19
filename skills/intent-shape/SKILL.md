@@ -100,7 +100,7 @@ Each probe gets one of three outcomes:
 **When:** after cold-start drafting — always. This is the primary sharpening mechanism, not an optional move. Run it on every new shape before handing off to `explore-latent`.
 
 **How:**
-1. Fire `Workflow({scriptPath: '<skills>/intent-shape/workflows/shape-interrogator.js', args: {doc, round: 0}})`. Returns a curated batch: `{questions, new_count, summary, poke_candidates}`. Each question has `{question, choices:[{label, what_changes}], anchor}`.
+1. Fire `Workflow({scriptPath: '<skills>/intent-shape/workflows/shape-interrogator.js', args: {doc, round: 0}})`. Returns a curated batch: `{questions, new_count, summary, held_concerns, poke_candidates}`. Each question has `{question, choices:[{label, what_changes}], anchor, concern}`. **The batch is capped at 10 questions**, drawn from the 1-3 hottest concern clusters and ordered so same-concern questions sit adjacent — depth over breadth; answering costs the architect real effort. Concerns the sift noticed but deferred come back by name in `held_concerns[]` — they are the raw material for later rounds, not losses.
 2. Write the batch + current docText to a payload JSON file. Run the shape-board:
    ```
    node /path/to/thought-wright/skills/shape-board/serve.mjs <payload.json> > <result.json>
@@ -111,7 +111,7 @@ Each probe gets one of three outcomes:
 5. **Accrue the asked-ledger** — after each round, extend `asked_ledger[]` with every served question and its disposition (`pick` | `skip` | `custom`). Pass this into the next `shape-interrogator` call so the sift agent avoids re-serving skipped tensions.
 6. **Compute dirty elements** — diff the doc before and after applying dispositions. Any element whose text changed gets its anchor key added to `dirty_element_ids[]`. Pass this to the next round.
 7. Re-fire shape-interrogator with `{doc: updatedDoc, round: round+1, dirty_element_ids, asked_ledger}`.
-8. **Stop (doc-delta convergence)** — when the total chars changed across two consecutive rounds is below `N` (suggested: 50 chars). `new_count==0` is NOT a reliable stop signal — lenses generate infinite questions; doc stability is the true convergence indicator.
+8. **Stop (doc-delta convergence)** — when the total chars changed across two consecutive rounds is below `N` (suggested: 50 chars) **and** `held_concerns` is empty. `new_count==0` is NOT a reliable stop signal — lenses generate infinite questions; doc stability is the true convergence indicator. If the doc has converged but `held_concerns` is non-empty, fire ONE flush round with `dirty_element_ids` omitted (full re-probe) so deferred concerns on settled elements get their turn; stop after it regardless of what it returns.
 
 **What the board does:** each pick commits immediately (live-disposition). Left column shows the shape doc with pending diffs per resolved section. `anchor` is a display-only label showing which doc element a card probes. Keyboard: `1-5` pick, `s` skip, `c` customize, `e` escalate, `↑↓` move cards.
 
