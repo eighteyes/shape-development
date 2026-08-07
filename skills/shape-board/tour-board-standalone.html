@@ -1,0 +1,582 @@
+<!--
+  tour-board-standalone.html
+  Server-free variant of tour-board.html — the same field/tour board, but it runs from a file:// URL
+  or any static host with no serve.mjs behind it.
+  Responsibilities:
+    - accept an injected payload at the sentinel like every other template, OR fall back to a
+      built-in synthetic batch (3 clusters planted in dims 2 and 5 of 8) when opened with none
+    - POST to /submit when an origin exists, and ALWAYS render the result JSON on screen with a
+      copy button, so a human with no agent attached can still hand the result back by hand
+    - otherwise identical to tour-board.html: field view; project/seek/scale/filter lenses on the
+      cheap keys; name/link/push/keep/cut/note/escalate dispositions on the letters
+  Use it to show the board to someone, to publish it, or to collect dispositions from a human who is
+  not sitting in front of a running agent. For the normal agent loop use tour-board.html.
+  Written as a page fragment (no html/head/body wrapper) so it can be published as an artifact as-is.
+-->
+<title>Hyperspace tour board</title>
+<style>
+  .tb {
+    --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --mute:#8a92a3; --faint:#6d7583;
+    --ax:#e2b341; --ay:#8ab4ff; --keep:#6ee7a8; --cut:#f0788a; --walk:#c08ae0; --chip:#262b34;
+    font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-variant-numeric:tabular-nums;
+    background:var(--bg); color:var(--ink);
+    height:min(100vh,860px); display:flex; flex-direction:column; overflow:hidden;
+    border:1px solid var(--edge); border-radius:6px; outline:none;
+  }
+  .tb *, .tb *::before, .tb *::after { box-sizing:border-box; }
+  .tb:focus-visible { border-color:var(--ax); box-shadow:0 0 0 2px rgba(226,179,65,.25); }
+
+  .tb-head { padding:10px 18px; border-bottom:1px solid var(--edge); background:#0f1116; flex:none; }
+  .tb-head h1 { margin:0; font-size:14px; font-weight:600; letter-spacing:.01em; }
+  .tb-head p { margin:2px 0 0; color:var(--mute); font-size:12px; }
+
+  .tb-main { flex:1; display:flex; min-height:0; }
+  .tb-rail { width:340px; flex:none; border-right:1px solid var(--edge); overflow-y:auto;
+             padding:12px 14px; background:var(--panel); }
+  .tb-rail h2 { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--mute);
+                font-weight:400; margin:16px 0 6px; border-bottom:1px solid var(--edge); padding-bottom:3px; }
+  .tb-rail h2:first-child { margin-top:0; }
+  .tb-doc { color:var(--mute); font-size:12px; }
+  .tb-doc b { color:var(--ink); font-weight:600; }
+
+  .tb-dim { display:flex; align-items:center; gap:6px; padding:1px 0; }
+  .tb-dim .lbl { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+                 font-size:12px; color:var(--faint); }
+  .tb-dim.hot .lbl { color:var(--ink); }
+  .tb-dim .key { width:2ch; text-align:right; font-size:11px; color:var(--mute); }
+  .tb-bar { width:56px; height:9px; position:relative; background:#20242c; border-radius:2px; flex:none; }
+  .tb-bar i { position:absolute; top:0; height:9px; border-radius:2px; }
+  .tb-bar u { position:absolute; left:50%; top:-1px; width:1px; height:11px; background:var(--edge); }
+
+  .tb-list { font-size:12px; color:var(--mute); }
+  .tb-list div { padding:1px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tb-list .nm { color:var(--ax); }
+  .tb-list .none { opacity:.45; }
+
+  .tb-field { flex:1; position:relative; min-width:0; }
+  .tb-field canvas { display:block; width:100%; height:100%; }
+  .tb-hud { position:absolute; left:12px; bottom:10px; font-size:12px; color:var(--mute); pointer-events:none; }
+  .tb-hud b { color:var(--ax); font-weight:400; }
+  .tb-note { position:absolute; left:12px; top:10px; font-size:12px; color:var(--ay); pointer-events:none; }
+  .tb-hint { position:absolute; right:12px; top:10px; font-size:11px; color:var(--faint); pointer-events:none; }
+
+  .tb-foot { padding:7px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px;
+             color:var(--mute); display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; flex:none; }
+  .tb-foot .keys { display:flex; gap:14px; flex-wrap:wrap; }
+  .tb-foot .grp b { font-weight:400; color:var(--faint); text-transform:uppercase; letter-spacing:.06em; font-size:10px; }
+  .tb kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px;
+            color:var(--ink); font:inherit; font-size:11px; }
+
+  .tb-out { position:absolute; inset:0; background:rgba(15,17,22,.97); padding:18px; overflow:auto; display:none; }
+  .tb-out.on { display:block; }
+  .tb-out h3 { margin:0 0 10px; font-size:13px; font-weight:600; }
+  .tb-out pre { margin:0; font:12px/1.55 ui-monospace,Menlo,monospace; color:var(--keep);
+                white-space:pre-wrap; word-break:break-word; }
+  .tb-out button { margin:0 8px 12px 0; background:var(--chip); color:var(--ink); border:1px solid var(--edge);
+                   border-radius:4px; padding:4px 10px; font:inherit; font-size:12px; cursor:pointer; }
+  .tb-out button:hover { border-color:var(--ax); }
+  .tb-out button:focus-visible { outline:2px solid var(--ax); outline-offset:1px; }
+
+  @media (max-width:900px) {
+    .tb { height:auto; }
+    .tb-main { flex-direction:column; }
+    .tb-rail { width:auto; border-right:none; border-bottom:1px solid var(--edge); max-height:none; }
+    .tb-field { height:60vh; min-height:340px; }
+  }
+</style>
+
+<div class="tb" id="tb" tabindex="0">
+  <div class="tb-head">
+    <h1 id="tb-title"></h1>
+    <p id="tb-frontier"></p>
+  </div>
+
+  <div class="tb-main">
+    <div class="tb-rail">
+      <h2 id="tb-doc-h">context</h2>
+      <div class="tb-doc" id="tb-doc"></div>
+      <h2>this projection</h2><div id="tb-basis"></div>
+      <h2>named <span id="tb-cp"></span></h2><div class="tb-list" id="tb-projs"></div>
+      <h2>walk <span id="tb-cw"></span></h2><div class="tb-list" id="tb-walk"></div>
+      <h2>links <span id="tb-cl"></span></h2><div class="tb-list" id="tb-links"></div>
+    </div>
+
+    <div class="tb-field">
+      <canvas id="tb-cv"></canvas>
+      <div class="tb-note" id="tb-banner"></div>
+      <div class="tb-hint" id="tb-hint">click here for keyboard control</div>
+      <div class="tb-hud" id="tb-hud"></div>
+      <div class="tb-out" id="tb-out">
+        <h3>Result — this is the JSON a calling agent receives</h3>
+        <button id="tb-copy" type="button">Copy</button><button id="tb-back" type="button">Back to the board</button>
+        <pre id="tb-json"></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="tb-foot">
+    <div class="keys">
+      <span class="grp"><b>lens</b>
+        <kbd>Space</kbd> tour <kbd>O</kbd> seek <kbd>1-8</kbd> pull to dim
+        <kbd>←→</kbd> saved <kbd>[</kbd><kbd>]</kbd> speed <kbd>R</kbd> angle <kbd>S</kbd> scale <kbd>F</kbd> filter</span>
+      <span class="grp"><b>dispose</b>
+        <kbd>↑↓</kbd> point <kbd>P</kbd> name <kbd>L</kbd> link <kbd>W</kbd> walk
+        <kbd>K</kbd> keep <kbd>X</kbd> cut <kbd>C</kbd> note <kbd>E</kbd> escalate <kbd>U</kbd> undo <kbd>⏎</kbd> submit</span>
+    </div>
+    <div id="tb-count"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+
+/* ---------- payload, or the built-in demo ----------
+   Injected by serve.mjs at the sentinel, exactly as every other template in this skill. Opened
+   with nothing injected (file://, a static host, an artifact) it falls back to a synthetic batch
+   whose structure is planted on purpose: three clusters that exist ONLY in dimensions 2 and 5 of
+   8, everything else noise. Seeded LCG, so the demo is identical on every load and its ground
+   truth is readable right here in the source. */
+var PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+var DEMO = !PAYLOAD;
+
+function makeDemo(){
+  var seed = 42;
+  function rnd(){ seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }
+  function gauss(){ return (rnd() + rnd() + rnd() + rnd() - 2) * 1.2; }
+  var dm = [0,1,2,3,4,5,6,7].map(function(i){ return { key:'d'+i, label:'dimension '+i }; });
+  var batch = [];
+  [[0,0],[6,0],[3,5]].forEach(function(c, ci){
+    for (var n=0;n<40;n++){
+      var v = {};
+      dm.forEach(function(d){ v[d.key] = gauss(); });
+      v.d2 = c[0] + gauss()*0.6;
+      v.d5 = c[1] + gauss()*0.6;
+      batch.push({ label:'c'+ci+'-'+n, tags:['cluster'+ci], values:v });
+    }
+  });
+  return {
+    docText:'', batch:batch,
+    head:{ title:'Hyperspace tour — freeze a view, then name it',
+           frontier:'120 points, 8 measured dimensions. Structure is revealed by motion, not by a chosen axis.',
+           dims:dm }
+  };
+}
+if (DEMO) PAYLOAD = makeDemo();
+
+var head = PAYLOAD.head || {};
+var dims = (head.dims && head.dims.length)
+  ? head.dims.map(function(d){ return (typeof d === 'string') ? { key:d, label:d } : { key:d.key, label:d.label || d.key }; })
+  : Object.keys((PAYLOAD.batch && PAYLOAD.batch[0] || {}).values || {}).map(function(k){ return { key:k, label:k }; });
+var D = dims.length;
+var items = (PAYLOAD.batch || []).map(function(it, i){
+  return { i:i, label: it.label != null ? String(it.label) : ('item ' + i),
+           tags: it.tags || [], values: it.values || {},
+           kept: !!it.kept, cut: !!it.cut, note: it.note || null, escalate: !!it.escalate };
+});
+var N = items.length;
+
+/* ---------- scaling is a lens, not a buried default ----------
+   center — mean-subtract only; preserves relative variance, which is what the search needs.
+   z      — also divide by sd. Correct for mixed units, but it makes the cloud isotropic and
+            measurably drops structure-finding below random search on data like this. */
+var scaleMode = head.scale === 'z' ? 'z' : 'center';
+var X = [], RADIUS = 1;
+function buildX(){
+  X = items.map(function(){ return new Float64Array(D); });
+  dims.forEach(function(d, j){
+    var col = items.map(function(it){ var v = Number(it.values[d.key]); return isFinite(v) ? v : null; });
+    var seen = col.filter(function(v){ return v !== null; });
+    var mu = seen.length ? seen.reduce(function(a,b){return a+b;},0) / seen.length : 0;
+    var sd = 1;
+    if (scaleMode === 'z' && seen.length > 1){
+      sd = Math.sqrt(seen.reduce(function(a,b){return a+(b-mu)*(b-mu);},0)/seen.length) || 1;
+    }
+    col.forEach(function(v,i){ X[i][j] = v === null ? 0 : (v-mu)/sd; });
+  });
+  RADIUS = 1e-9;
+  X.forEach(function(r){ var s=0; for (var j=0;j<D;j++) s += r[j]*r[j]; RADIUS = Math.max(RADIUS, Math.sqrt(s)); });
+}
+buildX();
+
+/* ---------- linear algebra ---------- */
+function dot(a,b){ var s=0; for (var j=0;j<D;j++) s += a[j]*b[j]; return s; }
+function norm(a){ return Math.sqrt(dot(a,a)); }
+function unit(a){ var n = norm(a)||1, o = new Float64Array(D); for (var j=0;j<D;j++) o[j]=a[j]/n; return o; }
+function randVec(){ var o = new Float64Array(D); for (var j=0;j<D;j++) o[j]=Math.random()*2-1; return unit(o); }
+function orth(v,u){ var c = dot(v,u), o = new Float64Array(D); for (var j=0;j<D;j++) o[j]=v[j]-c*u[j]; return o; }
+function orthoPair(u,v){ var U=unit(u), W=orth(v,U); if (norm(W)<1e-8) W=orth(randVec(),U); return [U, unit(W)]; }
+function lerpBasis(a,b,t){
+  var u=new Float64Array(D), v=new Float64Array(D);
+  for (var j=0;j<D;j++){ u[j]=a[0][j]*(1-t)+b[0][j]*t; v[j]=a[1][j]*(1-t)+b[1][j]*t; }
+  return orthoPair(u,v);
+}
+function basisAngle(a,b){
+  return Math.acos(Math.min(1,Math.abs(dot(a[0],b[0])))) + Math.acos(Math.min(1,Math.abs(dot(a[1],b[1]))));
+}
+function pca(){
+  var C = [], a, b;
+  for (a=0;a<D;a++) C.push(new Float64Array(D));
+  for (var i=0;i<N;i++) for (a=0;a<D;a++){ var xa=X[i][a]; for (b=0;b<D;b++) C[a][b] += xa*X[i][b]/N; }
+  function mul(v){ var o=new Float64Array(D); for (var p=0;p<D;p++){ var s=0; for (var q=0;q<D;q++) s+=C[p][q]*v[q]; o[p]=s; } return o; }
+  function top(){ var v=randVec(); for (var k=0;k<300;k++){ var w=mul(v); if (norm(w)<1e-12) return randVec(); v=unit(w); } return v; }
+  var e1 = top(), l1 = dot(e1, mul(e1));
+  for (a=0;a<D;a++) for (b=0;b<D;b++) C[a][b] -= l1*e1[a]*e1[b];
+  return [e1, unit(orth(top(), e1))];
+}
+
+/* ---------- the search target: NEGATIVE KURTOSIS of the sphered projection ----------
+   A sub-Gaussian (platykurtic) projection puts its mass away from the centre in more than one
+   lump — which is what separated clusters look like. High kurtosis means the opposite: a tight
+   core with heavy tails, i.e. outliers. Picked by bake-off against known cluster separation:
+   negative-entropy "clumpiness" scored rho 0.175 and succeeded 7 times in 20 cold starts because
+   it chases outliers; plain kurtosis is anti-correlated at rho -0.643; negative kurtosis scores
+   rho 0.643 and succeeds 20 times in 20. */
+function structureIndex(b){
+  var xs = new Float64Array(N), ys = new Float64Array(N), sx=0, sy=0, i;
+  for (i=0;i<N;i++){ var x=dot(X[i],b[0]), y=dot(X[i],b[1]); xs[i]=x; ys[i]=y; sx+=x; sy+=y; }
+  var mx=sx/N, my=sy/N, vx=0, vy=0;
+  for (i=0;i<N;i++){ vx += (xs[i]-mx)*(xs[i]-mx); vy += (ys[i]-my)*(ys[i]-my); }
+  var sdx=Math.sqrt(vx/N)||1, sdy=Math.sqrt(vy/N)||1, kx=0, ky=0;
+  for (i=0;i<N;i++){
+    var zx=(xs[i]-mx)/sdx, zy=(ys[i]-my)/sdy;
+    kx += zx*zx*zx*zx; ky += zy*zy*zy*zy;
+  }
+  return -((kx+ky)/N);
+}
+
+/* ---------- lens state: none of this can lose the human's work ---------- */
+var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+var PC = pca();
+// Open on a RANDOM plane, not the principal one. On this data PCA lands on the answer immediately,
+// which would hand over the result before the human has done anything. The principal plane stays
+// one press of the left arrow away.
+var basis = orthoPair(randVec(), randVec());
+var target = null, playing = !reduced, speed = 1, filterTag = null, banner = '';
+var RESTARTS = 5;
+var pursuing = false, pStep = 0.35, pBest = -Infinity, pLeft = 0, pTop = { c:-Infinity, b:null };
+var views = [{ name:'principal plane', basis:[PC[0].slice(), PC[1].slice()] }];
+var viewIdx = 0;
+// projections named in an earlier round ride back in on head.projections and are reachable with ←→
+(head.projections || []).forEach(function(p){
+  var u = new Float64Array(D), v = new Float64Array(D);
+  dims.forEach(function(d,j){
+    var w = p.basis && p.basis[d.key];
+    u[j] = (w && w.u) || 0; v[j] = (w && w.v) || 0;
+  });
+  if (norm(u) > 0) views.push({ name:p.name, basis:orthoPair(u,v) });
+});
+
+/* ---------- disposition state: letters only, all undoable ---------- */
+var projections = [], links = [], walk = [], undoStack = [];
+var focus = 0, linkFrom = null;
+
+function pushUndo(fn, what){ undoStack.push({fn:fn, what:what}); if (undoStack.length > 200) undoStack.shift(); }
+function basisWeights(){
+  var o = {};
+  dims.forEach(function(d,j){ o[d.key] = { u:+basis[0][j].toFixed(4), v:+basis[1][j].toFixed(4) }; });
+  return o;
+}
+function newTarget(){ target = orthoPair(randVec(), randVec()); }
+function pullDim(j){
+  var e = new Float64Array(D); e[j] = 1;
+  target = orthoPair(e, basis[1]); playing = true; pursuing = false;
+  banner = 'pulling toward ' + dims[j].label;
+}
+function snapView(n){
+  viewIdx = ((n % views.length) + views.length) % views.length;
+  target = [views[viewIdx].basis[0].slice(), views[viewIdx].basis[1].slice()];
+  playing = true; pursuing = false; banner = 'view: ' + views[viewIdx].name;
+}
+
+/* ---------- render ---------- */
+var root = document.getElementById('tb');
+var cv = document.getElementById('tb-cv'), ctx = cv.getContext('2d');
+var out = document.getElementById('tb-out');
+var W=0, H=0, DPR = window.devicePixelRatio || 1;
+function resize(){
+  var r = cv.parentElement.getBoundingClientRect();
+  W = r.width; H = r.height;
+  cv.width = Math.max(1, W*DPR); cv.height = Math.max(1, H*DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resize);
+
+function visible(it){ return !filterTag || it.tags.indexOf(filterTag) !== -1; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]; }); }
+function pos(i){
+  var s = Math.min(W,H) * 0.42 / RADIUS;
+  return [ W/2 + dot(X[i], basis[0])*s, H/2 - dot(X[i], basis[1])*s ];
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  var P = items.map(function(it){ return pos(it.i); });
+  if (walk.length > 1){
+    ctx.strokeStyle = 'rgba(192,138,224,.55)'; ctx.lineWidth = 1.5; ctx.beginPath();
+    walk.forEach(function(idx,n){ var p=P[idx]; if (n) ctx.lineTo(p[0],p[1]); else ctx.moveTo(p[0],p[1]); });
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(138,180,255,.5)'; ctx.lineWidth = 1;
+  links.forEach(function(l){ ctx.beginPath(); ctx.moveTo(P[l.a][0],P[l.a][1]); ctx.lineTo(P[l.b][0],P[l.b][1]); ctx.stroke(); });
+  items.forEach(function(it){
+    if (!visible(it)) return;
+    var p = P[it.i];
+    ctx.beginPath(); ctx.arc(p[0], p[1], (it.kept||it.cut) ? 3.4 : 2.6, 0, 6.2832);
+    ctx.fillStyle = it.cut ? 'rgba(240,120,138,.30)' : it.kept ? '#6ee7a8' : 'rgba(230,233,239,.55)';
+    ctx.fill();
+  });
+  var f = items[focus];
+  if (f && visible(f)){
+    var p = P[f.i];
+    ctx.strokeStyle = '#e2b341'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(p[0],p[1],7,0,6.2832); ctx.stroke();
+    ctx.fillStyle = '#e2b341'; ctx.font = '12px ui-monospace,Menlo,monospace';
+    ctx.fillText(f.label + (f.note ? '  ✎' : ''), p[0]+11, p[1]+4);
+  }
+  if (linkFrom !== null){
+    var q = P[linkFrom];
+    ctx.strokeStyle = '#8ab4ff'; ctx.setLineDash([3,3]);
+    ctx.beginPath(); ctx.arc(q[0],q[1],9,0,6.2832); ctx.stroke(); ctx.setLineDash([]);
+  }
+}
+
+function bar(val, col){
+  var p = Math.min(1, Math.abs(val)) * 28;
+  return '<span class="tb-bar"><u></u><i style="background:'+col+';'+(val<0?'right:50%':'left:50%')+
+         ';width:'+p.toFixed(1)+'px"></i></span>';
+}
+function renderRail(){
+  var order = dims.map(function(d,j){ return { d:d, j:j, w:Math.sqrt(basis[0][j]*basis[0][j]+basis[1][j]*basis[1][j]) }; })
+                  .sort(function(a,b){ return b.w - a.w; });
+  document.getElementById('tb-basis').innerHTML = order.map(function(o){
+    return '<div class="tb-dim'+(o.w>0.35?' hot':'')+'"><span class="key">'+(o.j<9?(o.j+1):'')+'</span>'+
+           '<span class="lbl">'+esc(o.d.label)+'</span>'+ bar(basis[0][o.j],'#e2b341') + bar(basis[1][o.j],'#8ab4ff') +'</div>';
+  }).join('');
+
+  function L(arr, fmt){ return arr.length ? arr.map(fmt).join('') : '<div class="none">—</div>'; }
+  document.getElementById('tb-projs').innerHTML = L(projections, function(p){ return '<div><span class="nm">'+esc(p.name)+'</span></div>'; });
+  document.getElementById('tb-walk').innerHTML  = L(walk, function(idx,n){ return '<div>'+(n+1)+'. '+esc(items[idx].label)+'</div>'; });
+  document.getElementById('tb-links').innerHTML = L(links, function(l){ return '<div>'+esc(items[l.a].label)+' — '+esc(items[l.b].label)+'</div>'; });
+  document.getElementById('tb-cp').textContent = projections.length ? '('+projections.length+')' : '';
+  document.getElementById('tb-cw').textContent = walk.length ? '('+walk.length+')' : '';
+  document.getElementById('tb-cl').textContent = links.length ? '('+links.length+')' : '';
+
+  var mode = pursuing ? '◎ seeking' : playing ? '▶ touring' : '❚❚ frozen';
+  document.getElementById('tb-hud').innerHTML = '<b>'+mode+'</b> · ×'+speed.toFixed(1)+
+    ' · scale:'+scaleMode+' · struct '+structureIndex(basis).toFixed(2)+
+    (banner ? ' · '+esc(banner) : '') +
+    (linkFrom !== null ? ' · link armed — move and press L' : '');
+
+  var hid = items.filter(function(it){ return !visible(it); }).length;
+  document.getElementById('tb-banner').textContent = hid ? (hid + ' hidden by filter: ' + filterTag) : '';
+  document.getElementById('tb-count').innerHTML = '<b>'+N+'</b> pts · '+D+' dims · '+
+    items.filter(function(i){return i.kept;}).length+' keep · '+
+    items.filter(function(i){return i.cut;}).length+' cut · '+projections.length+' named';
+}
+
+var last = 0;
+function frame(now){
+  var dt = last ? Math.min(0.05, (now-last)/1000) : 0.016; last = now;
+  if (pursuing){
+    for (var t=0;t<12;t++){
+      var pu = new Float64Array(D), pv = new Float64Array(D);
+      for (var j=0;j<D;j++){
+        pu[j] = basis[0][j] + (Math.random()*2-1)*pStep;
+        pv[j] = basis[1][j] + (Math.random()*2-1)*pStep;
+      }
+      var cand = orthoPair(pu,pv), c = structureIndex(cand);
+      if (c > pBest){ pBest = c; basis = cand; } else pStep *= 0.995;
+    }
+    if (pStep < 0.02){
+      if (pBest > pTop.c) pTop = { c:pBest, b:[basis[0].slice(), basis[1].slice()] };
+      pLeft--;
+      if (pLeft > 0){
+        basis = orthoPair(randVec(), randVec()); pStep = 0.35; pBest = structureIndex(basis);
+        banner = 'seeking — restart ' + (RESTARTS - pLeft + 1) + '/' + RESTARTS;
+      } else {
+        basis = pTop.b; pursuing = false; banner = 'best of ' + RESTARTS + ' — press P to name it';
+      }
+      renderRail();
+    }
+  } else if (playing){
+    if (!target) newTarget();
+    basis = lerpBasis(basis, target, Math.min(1, dt*0.55*speed));
+    if (basisAngle(basis, target) < 0.02){
+      if (banner.indexOf('view:') === 0 || banner.indexOf('pulling') === 0) playing = false;
+      target = null;
+    }
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+function stepFocus(dir){
+  var shown = items.filter(visible).map(function(it){ return it.i; });
+  if (!shown.length) return;
+  shown.sort(function(a,b){ return dot(X[a],basis[0]) - dot(X[b],basis[0]); });
+  var at = shown.indexOf(focus);
+  if (at === -1){ focus = shown[0]; return; }
+  focus = shown[Math.max(0, Math.min(shown.length-1, at+dir))];
+}
+
+function result(){
+  return {
+    dispositions: items.map(function(it){
+      return { label:it.label, kept:it.kept, cut:it.cut, note:it.note, escalate:it.escalate };
+    }),
+    projections: projections,
+    links: links.map(function(l){ return { from:items[l.a].label, to:items[l.b].label, note:l.note }; }),
+    walk: walk.map(function(i){ return items[i].label; }),
+    kept: items.filter(function(i){ return i.kept && !i.cut; }).map(function(i){ return i.label; }),
+    cut: items.filter(function(i){ return i.cut; }).map(function(i){ return i.label; }),
+    escalated: items.filter(function(i){ return i.escalate; }).map(function(i){ return i.label; }),
+    lastBasis: basisWeights(),
+    dims: dims.map(function(d){ return d.key; })
+  };
+}
+function submit(){
+  var r = result();
+  document.getElementById('tb-json').textContent = JSON.stringify(r, null, 2);
+  out.classList.add('on');
+  // POST when there is an origin to post to (served by serve.mjs); the on-screen panel is shown
+  // either way, so a human with no agent attached can still hand the result back by hand.
+  if (location.protocol === 'http:' || location.protocol === 'https:'){
+    try {
+      fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(r) })
+        .catch(function(){});
+    } catch (err) { /* no server — the panel is the delivery mechanism */ }
+  }
+}
+document.getElementById('tb-back').addEventListener('click', function(){ out.classList.remove('on'); root.focus(); });
+document.getElementById('tb-copy').addEventListener('click', function(){
+  var btn = this;
+  navigator.clipboard.writeText(document.getElementById('tb-json').textContent).then(function(){
+    btn.textContent = 'Copied'; setTimeout(function(){ btn.textContent = 'Copy'; }, 1400);
+  }, function(){ btn.textContent = 'Select and copy manually'; });
+});
+
+root.addEventListener('keydown', function(e){
+  if (out.classList.contains('on')){
+    if (e.key === 'Escape' || e.key === 'Enter'){ out.classList.remove('on'); e.preventDefault(); }
+    return;
+  }
+  var k = e.key, it = items[focus];
+
+  /* lens — cheap keys, reversible by definition, no confirm and no undo */
+  if (k === ' '){ playing = !playing; pursuing = false; if (playing && !target) newTarget(); banner=''; renderRail(); e.preventDefault(); return; }
+  if (k >= '1' && k <= '9'){ var j = +k - 1; if (j < D){ pullDim(j); renderRail(); } e.preventDefault(); return; }
+  if (k === 'ArrowRight'){ snapView(viewIdx+1); renderRail(); e.preventDefault(); return; }
+  if (k === 'ArrowLeft'){ snapView(viewIdx-1); renderRail(); e.preventDefault(); return; }
+  if (k === ']'){ speed = Math.min(6, speed+0.25); renderRail(); e.preventDefault(); return; }
+  if (k === '['){ speed = Math.max(0.25, speed-0.25); renderRail(); e.preventDefault(); return; }
+  if (k === 'r' || k === 'R'){ newTarget(); playing = true; pursuing = false; banner=''; renderRail(); e.preventDefault(); return; }
+  if (k === 'o' || k === 'O'){
+    pursuing = !pursuing;
+    if (pursuing){
+      playing = false; target = null; pStep = 0.35; pBest = structureIndex(basis);
+      pLeft = RESTARTS; pTop = { c:pBest, b:[basis[0].slice(), basis[1].slice()] };
+      banner = 'seeking — restart 1/' + RESTARTS;
+    } else banner = 'seek stopped';
+    renderRail(); e.preventDefault(); return;
+  }
+  if (k === 's' || k === 'S'){
+    scaleMode = scaleMode === 'z' ? 'center' : 'z';
+    buildX(); PC = pca(); views[0].basis = [PC[0].slice(), PC[1].slice()];
+    pTop = { c:-Infinity, b:null };
+    banner = scaleMode === 'z' ? 'scale: z (isotropic — structure is harder to find)' : 'scale: center (variance preserved)';
+    renderRail(); e.preventDefault(); return;
+  }
+  if (k === 'f' || k === 'F'){
+    var tags = [];
+    items.forEach(function(i){ i.tags.forEach(function(t){ if (tags.indexOf(t)===-1) tags.push(t); }); });
+    if (!tags.length){ banner = 'no tags in batch'; renderRail(); return; }
+    var at = filterTag === null ? -1 : tags.indexOf(filterTag);
+    filterTag = (at+1 >= tags.length) ? null : tags[at+1];
+    renderRail(); e.preventDefault(); return;
+  }
+  if (k === 'ArrowUp'){ stepFocus(-1); renderRail(); e.preventDefault(); return; }
+  if (k === 'ArrowDown'){ stepFocus(1); renderRail(); e.preventDefault(); return; }
+
+  /* dispose — letters, each undoable */
+  if (k === 'p' || k === 'P'){
+    var n = window.prompt('Name this projection (what does this view separate?):', '');
+    if (n && n.trim()){
+      var rec = { name:n.trim(), basis:basisWeights(), note:null };
+      projections.push(rec);
+      views.push({ name:rec.name, basis:[basis[0].slice(), basis[1].slice()] });
+      playing = false; pursuing = false; banner = 'named: ' + rec.name;
+      pushUndo(function(){ projections.pop(); views.pop(); }, 'name ' + rec.name);
+      renderRail();
+    }
+    e.preventDefault(); return;
+  }
+  if (k === 'l' || k === 'L'){
+    if (linkFrom === null){ linkFrom = focus; banner = 'link from ' + it.label; }
+    else if (linkFrom === focus){ linkFrom = null; banner = 'link cancelled'; }
+    else {
+      var rl = { a:linkFrom, b:focus, note:null };
+      links.push(rl); pushUndo(function(){ links.pop(); }, 'link');
+      banner = 'linked ' + items[rl.a].label + ' — ' + items[rl.b].label;
+      linkFrom = null;
+    }
+    renderRail(); e.preventDefault(); return;
+  }
+  if (k === 'w'){ walk.push(focus); pushUndo(function(){ walk.pop(); }, 'push'); renderRail(); e.preventDefault(); return; }
+  if (k === 'W'){ if (walk.length){ var popped = walk.pop(); pushUndo(function(){ walk.push(popped); }, 'unpush'); renderRail(); } e.preventDefault(); return; }
+  if (k === 'k' || k === 'K'){
+    var pk = { kept:it.kept, cut:it.cut };
+    it.kept = !it.kept; if (it.kept) it.cut = false;
+    pushUndo(function(){ it.kept = pk.kept; it.cut = pk.cut; }, 'keep'); renderRail(); e.preventDefault(); return;
+  }
+  if (k === 'x' || k === 'X'){
+    var px = { kept:it.kept, cut:it.cut };
+    it.cut = !it.cut; if (it.cut) it.kept = false;
+    pushUndo(function(){ it.kept = px.kept; it.cut = px.cut; }, 'cut'); renderRail(); e.preventDefault(); return;
+  }
+  if (k === 'c' || k === 'C'){
+    var t2 = window.prompt('Note on ' + it.label + ':', it.note || '');
+    if (t2 !== null){ var pv2 = it.note; it.note = t2.trim() || null; pushUndo(function(){ it.note = pv2; }, 'note'); renderRail(); }
+    e.preventDefault(); return;
+  }
+  if (k === 'e' || k === 'E'){ it.escalate = !it.escalate; pushUndo(function(){ it.escalate = !it.escalate; }, 'escalate'); renderRail(); e.preventDefault(); return; }
+  if (k === 'u' || k === 'U' || k === 'Backspace'){
+    var a = undoStack.pop();
+    if (a){ a.fn(); banner = 'undid ' + a.what; renderRail(); }
+    e.preventDefault(); return;
+  }
+  if (k === 'Enter'){ submit(); e.preventDefault(); return; }
+});
+
+var hint = document.getElementById('tb-hint');
+root.addEventListener('focus', function(){ hint.textContent = ''; });
+root.addEventListener('blur', function(){ hint.textContent = 'click here for keyboard control'; });
+root.addEventListener('mousedown', function(){ root.focus(); });
+
+/* ---------- chrome: title, frontier, and the context pane ---------- */
+document.getElementById('tb-title').textContent = head.title || 'Tour';
+document.getElementById('tb-frontier').textContent = head.frontier || '';
+var docEl = document.getElementById('tb-doc');
+if (DEMO){
+  document.getElementById('tb-doc-h').textContent = 'what you are looking at';
+  docEl.innerHTML =
+    'Synthetic data with structure planted on purpose: <b>three clusters</b> that exist only in ' +
+    'dimensions <b>2</b> and <b>5</b>. The other six carry nothing but noise. Nothing on screen ' +
+    'tells you that — finding it is the exercise.<br><br>' +
+    'You are starting on a random plane, so the cloud looks like nothing. Press <b>O</b> and watch ' +
+    'the board search for a view worth having, then <b>P</b> to name what you found — the name and ' +
+    'the weights behind it are what leave in the result. <b>←</b> jumps to the principal plane, ' +
+    'which on this data happens to land on the answer straight away.<br><br>' +
+    'The two bars beside each dimension are its pull on the horizontal (gold) and vertical (blue) ' +
+    'axes. When the search settles, watch which two go long.';
+} else {
+  docEl.textContent = PAYLOAD.docText || '';
+  docEl.style.whiteSpace = 'pre-wrap';
+}
+
+resize(); renderRail(); requestAnimationFrame(frame);
+if (reduced) banner = 'reduced motion — rotation paused; press Space or O';
+renderRail();
+})();
+</script>

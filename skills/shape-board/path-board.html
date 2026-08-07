@@ -1,0 +1,195 @@
+<!--
+  path-board.html
+  Throwaway columns board — renders N candidate paths side-by-side for parallel comparison (the "beats scrollback" poke).
+  Responsibilities:
+    - render each batch[] path as one scrolling column, header context strip above
+    - keyboard-only: ←/→ move focus, 1-9 toggle keep, e toggle escalate, ⏎ submit
+    - POST { dispositions:[{id,keep,escalate}], escalated:[] } to /submit
+  Payload injected by serve.mjs replacing the sentinel on the PAYLOAD line below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>path-board</title>
+<style>
+  :root {
+    --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --strike:#c96f6f; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; letter-spacing:.04em; }
+  header .frontier { color:var(--dim); margin-bottom:8px; }
+  header .forks { display:flex; flex-wrap:wrap; gap:6px; }
+  header .fork { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:2px 8px; font-size:11px; color:var(--dim); }
+  header .fork b { color:var(--focus); }
+  .cols { flex:1; display:flex; gap:0; overflow-x:auto; }
+  .col { flex:1 0 300px; min-width:300px; max-width:1fr; border-right:1px solid var(--edge); overflow-y:auto; padding:14px 16px; background:var(--panel); }
+  .col.focus { background:#20252e; box-shadow:inset 0 0 0 2px var(--focus); }
+  .col.struck { opacity:.38; }                          /* whole path invalidated (loser) */
+  .col.struck .arch { text-decoration:line-through; text-decoration-color:var(--strike); }
+  .col.struck.focus { opacity:.6; }
+  .col .top { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:8px; }
+  .col .arch { font-weight:700; font-size:14px; }
+  .col .arch .num { color:var(--focus); margin-right:6px; }
+  .col .grade { color:var(--dim); font-size:11px; }
+  .col .thesis { color:var(--ink); margin-bottom:10px; }
+  .col h4 { margin:12px 0 4px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); font-weight:600; }
+  .col .ms { margin:0; padding-left:0; list-style:none; }
+  .col .ms li { margin:1px 0; padding:2px 5px; border-radius:4px; color:var(--ink); }
+  .col .ms li b { color:var(--focus); font-weight:700; margin-right:4px; }
+  .col .ms li .mk { color:var(--dim); margin-right:5px; }
+  .col .ms li.mfocus { box-shadow:inset 0 0 0 1px var(--focus); background:#2a3038; }
+  .col .ms li.struck { color:var(--strike); text-decoration:line-through; text-decoration-color:var(--strike); opacity:.75; }
+  .col .ms li.struck .mk { color:var(--strike); }
+  .col .ms li.struck b { color:var(--strike); }
+  .col .meta { color:var(--dim); font-size:12px; margin:2px 0; }
+  .col .meta .lbl { color:var(--ink); }
+  .col .disp { margin-top:8px; font-size:12px; min-height:1.2em; font-weight:700; }
+  .col .disp.struck { color:var(--strike); }
+  .col .disp.custom { color:var(--custom); font-weight:400; }
+  .col .disp.esc { color:var(--esc); }
+  /* windowed-columns gutters: the off-screen paths, condensed to a spine of numbers */
+  .gutter { flex:0 0 36px; min-width:36px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; background:#0f1116; color:var(--dim); overflow:hidden; }
+  .gutter.left { border-right:1px solid var(--edge); }
+  .gutter.right { border-left:1px solid var(--edge); }
+  .gutter .chev { font-size:18px; color:var(--focus); line-height:1; }
+  .gutter .gns { display:flex; flex-direction:column; gap:5px; font-size:11px; }
+  .gutter .gn { text-align:center; }
+  .gutter .gn.struck { text-decoration:line-through; text-decoration-color:var(--strike); color:var(--strike); opacity:.6; }
+  footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; }
+  kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="frontier" id="frontier"></div>
+  <div class="forks" id="forks"></div>
+</header>
+<div class="cols" id="cols"></div>
+<footer>
+  <div><kbd>← →</kbd> path · <kbd>↑ ↓</kbd> milestone · <kbd>space</kbd> strike step · <kbd>x</kbd> strike path · <kbd>c</kbd> customize · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const paths = PAYLOAD.batch;
+const state = paths.map(p => ({ ms:(p.milestones||[]).map(()=>false), struck:false, custom:null, escalate:false }));
+let fCol = 0, fMs = 0;   // focus is (column, milestone)
+const msCount = i => (paths[i].milestones||[]).length;
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+const meta = PAYLOAD.head || {};
+const VIS = Math.max(1, Number(meta.visibleCols || 3));   // windowed columns — only VIS render at once; ←/→ slides the window (payload head.visibleCols overrides)
+document.getElementById('title').textContent = meta.title || 'path-board — narrow the candidates';
+document.getElementById('frontier').textContent = meta.frontier || '';
+document.getElementById('forks').innerHTML = (meta.forks||[]).map(f =>
+  '<span class="fork"><b>'+esc(f.id)+'</b> '+esc(f.text)+'</span>').join('');
+
+// windowed columns: render only VIS paths around the focus so a wide candidate set stays calm.
+function windowRange(){
+  const P = paths.length;
+  if (P <= VIS) return [0, P];
+  let start = fCol - Math.floor(VIS/2);
+  start = Math.max(0, Math.min(start, P - VIS));   // clamp so the window never runs off either edge
+  return [start, start + VIS];
+}
+// a hidden-paths gutter: the off-screen path numbers as a condensed spine (struck ones lined through)
+function gutter(side, from, to){
+  const g = document.createElement('div');
+  g.className = 'gutter ' + side;
+  let nums = '';
+  for (let i=from; i<to; i++) nums += '<span class="gn'+(state[i].struck?' struck':'')+'">'+(i+1)+'</span>';
+  const chev = '<span class="chev">'+(side==='left'?'‹':'›')+'</span>';
+  const body = '<div class="gns">'+nums+'</div>';
+  g.innerHTML = side==='left' ? chev+body : body+chev;
+  return g;
+}
+function colEl(i){
+  const p = paths[i], s = state[i];
+  const col = document.createElement('div');
+  col.className = 'col' + (i===fCol?' focus':'') + (s.struck?' struck':'');
+  let h = '<div class="top"><div class="arch"><span class="num">'+(i+1)+'</span>'+esc(p.archetype)+'</div>'
+        + '<div class="grade">grade '+esc(p.grade)+'</div></div>';
+  h += '<div class="thesis">'+esc(p.thesis)+'</div>';
+  h += '<h4>milestones</h4><ul class="ms">'
+     + (p.milestones||[]).map((m, mi) => {
+         const cls = (s.ms[mi]?'struck':'') + (i===fCol && mi===fMs ? ' mfocus':'');
+         return '<li class="'+cls+'"><span class="mk">'+(s.ms[mi]?'✗':'·')+'</span><b>'+esc(m.m)+'</b>'+esc(m.note)+'</li>';
+       }).join('')
+     + '</ul>';
+  h += '<h4>posture</h4>';
+  h += '<div class="meta"><span class="lbl">leans</span> '+esc(p.leans)+' · <span class="lbl">risks</span> '+esc(p.risks)+'</div>';
+  h += '<div class="meta"><span class="lbl">trades away:</span> '+esc(p.trades)+'</div>';
+  h += '<div class="meta"><span class="lbl">fork-from:</span> '+esc(p.forkFrom)+'</div>';
+  if (s.struck) h += '<div class="disp struck">✗ struck — path invalidated</div>';
+  if (s.custom) h += '<div class="disp custom">✎ '+esc(s.custom)+'</div>';
+  if (s.escalate) h += '<div class="disp esc">▸ escalate to Workshop</div>';
+  col.innerHTML = h;
+  return col;
+}
+function render(){
+  const root = document.getElementById('cols');
+  root.innerHTML = '';
+  const P = paths.length;
+  const [lo, hi] = windowRange();
+  if (lo > 0) root.appendChild(gutter('left', 0, lo));       // paths scrolled off the left
+  let focusEl = null;
+  for (let i=lo; i<hi; i++){ const col = colEl(i); root.appendChild(col); if (i===fCol) focusEl = col; }
+  if (hi < P) root.appendChild(gutter('right', hi, P));       // paths scrolled off the right
+  const paTHsStruck = state.filter(s=>s.struck).length;
+  const msStruck = state.reduce((n,s)=>n+s.ms.filter(Boolean).length,0);
+  const winInfo = (P>VIS) ? ' · showing '+(lo+1)+'–'+hi+' of '+P : '';
+  document.getElementById('count').innerHTML = 'path <b>'+(fCol+1)+'</b>/'+P+winInfo
+    + ' · <b>'+paTHsStruck+'</b> struck · <b>'+msStruck+'</b> steps struck';
+  if (focusEl){
+    focusEl.scrollIntoView({ block:'nearest', inline:'nearest' });
+    const li = focusEl.querySelectorAll('.ms li')[fMs];
+    if (li) li.scrollIntoView({ block:'nearest' });
+  }
+}
+
+function clampMs(){ fMs = Math.max(0, Math.min(msCount(fCol)-1, fMs)); }
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (k==='ArrowRight'){ fCol=Math.min(paths.length-1,fCol+1); clampMs(); render(); e.preventDefault(); return; }
+  if (k==='ArrowLeft'){ fCol=Math.max(0,fCol-1); clampMs(); render(); e.preventDefault(); return; }
+  if (k==='ArrowDown'){ fMs=Math.min(msCount(fCol)-1,fMs+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ fMs=Math.max(0,fMs-1); render(); e.preventDefault(); return; }
+  if (k===' '){ const s=state[fCol]; s.ms[fMs]=!s.ms[fMs]; render(); e.preventDefault(); return; }  // strike milestone (invalidate step)
+  if (k==='x'){ state[fCol].struck=!state[fCol].struck; render(); return; }                          // strike whole path (invalidate route)
+  if (k==='c'){                                                                                        // customize — annotate / steer
+    const s=state[fCol];
+    const txt = window.prompt('Note for '+paths[fCol].archetype+' (steer / territory knowledge):', s.custom||'');
+    if (txt!=null){ s.custom = txt.trim()||null; render(); }
+    return;
+  }
+  if (k==='e'){ state[fCol].escalate=!state[fCol].escalate; render(); return; }
+  if (k==='Enter'){ submit(); e.preventDefault(); return; }
+  if (k>='1' && k<='9'){ const i=Number(k)-1; if (i<paths.length){ fCol=i; fMs=0; render(); } return; }
+});
+
+function submit(){
+  const dispositions = paths.map((p,i) => ({
+    id: p.id||String(i+1), archetype: p.archetype,
+    struck: state[i].struck,                                                          // whole path invalidated (loser)
+    struck_milestones: (p.milestones||[]).filter((_,mi)=>state[i].ms[mi]).map(m=>m.m), // invalidated steps
+    custom: state[i].custom || null,                                                  // steer note
+    escalate: state[i].escalate
+  }));
+  const invalidated = paths.filter((_,i)=>state[i].struck).map(p=>p.id||p.archetype);
+  const escalated = paths.filter((_,i)=>state[i].escalate).map(p=>p.id||p.archetype);
+  fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ dispositions, invalidated, escalated }) })
+    .then(()=>{ document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — you can close this tab.</div>'; });
+}
+
+render();
+</script>
+</body>
+</html>

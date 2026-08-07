@@ -1,0 +1,460 @@
+---
+name: shape-board
+description: Serve a keyboard-driven data board that lets a human dispose of LLM output outside the console — a Q&A board (multiple-choice over a doc) or a path-board (N candidate paths/plans/options as side-by-side columns, strike losers). Blocks until the human submits, returns their dispositions as JSON. Use instead of AskUserQuestion whenever there are ≥3 items to compare or answer in parallel — an interrogation/convergence loop, comparing candidate plans, sorting options to make a decision. Triggers on "shape-board", "path-board", "serve the board", "board these options/paths", "compare these side by side", "interrogation board".
+---
+
+# shape-board — keyboard data boards for disposing of LLM output
+
+The board is the non-isolated alternative to `AskUserQuestion`: it holds a whole
+batch of items in spatial context beside the source, and the human drives it
+entirely by keyboard. The calling loop owns convergence; this skill owns **one
+round** — present, collect, return.
+
+**Two engines.** `serve.mjs` is the **one-shot** engine (serve → block on one submit → `exit 0`);
+`serve-live.mjs` is the **persistent live channel** whose depth is generated ahead server-side by
+`claude -p` (haiku), with a periodic sonnet reconcile that prunes/rewrites the open set, shown through
+a scrolling-window list (see *Live channel*, seed δ). Default to one-shot; reach for live when the goal
+is a no-downtime interview that deepens on demand.
+
+**One-shot engine (`serve.mjs`), many board patterns.** `serve.mjs` is payload+render-agnostic:
+it injects the payload into a template, serves it, blocks on one POST, echoes the
+result to stdout. `WK_BOARD_TEMPLATE` selects the template:
+- `board.html` (default) — **Q&A board**: multiple-choice cards over a doc.
+- `path-board.html` — **path-board**: N candidate paths/plans/options as side-by-side
+  columns; strike losers (whole path or per-milestone), customize, escalate. Use when
+  comparing ≥3 whole routes the human narrows by ELIMINATION, not selection.
+- `matrix-board.html` — **comparison matrix**: options (rows) × criteria (columns) grid,
+  2D cell navigation. Strike an option (row), drop a criterion (column), flag a dealbreaker
+  cell, note a cell, elevate an option. Use for compare-across decisions over a shared
+  criteria set. Payload: `{docText:"", head:{title,frontier,criteria:[...]}, batch:[{label, cells:[...]}]}`
+  (batch = option-rows; criteria in head). Returns `{dispositions:[{option,struck,struck_cells,notes,escalate}], dropped_criteria, invalidated, escalated}`.
+- `exec-board.html` — **command-approval HITL**: captured commands/code blocks; approve (a) the
+  ones to run, reject (x), note, escalate. Default PENDING — nothing runs from the page; the AGENT
+  executes only `approved[]` out-of-band (offer≠commit). Payload: `{docText:"", head:{title,frontier}, batch:[{cmd, lang?, note?, danger?}]}`. Returns `{dispositions, approved, rejected, escalated}`.
+- `quad-board.html` — **2×2 quadrant**: place items into four quadrants across two axes (1-4 assign,
+  0 unplace). Positioning is the gesture. Payload: `{docText:"", head:{title,frontier,axes:{x,y},quadrants?:[4]}, batch:[{label,note?}]}`. Returns `{dispositions:[{label,quadrant,note}], by_quadrant, escalated}`.
+- `venn-board.html` — **Venn (2 sets)**: assign each item to a region — A-only (a), B-only (b),
+  both (i), neither (n). Payload: `{docText:"", head:{title,frontier,sets:{a,b}}, batch:[{label,note?}]}`. Returns `{dispositions:[{label,region,note}], by_region, escalated}`.
+- `transcript-board.html` — **transcript review**: display turns (role+text); mark (space/m) the
+  keepers, note, escalate. Review-and-extract, not editing. Payload: `{docText:"", head:{title,frontier}, batch:[{role, text}]}`. Returns `{dispositions, marked:[{i,role,text}], escalated}`.
+- `know-viz.html` — **graph-board**: a dependency graph rendered as nodes-by-type in columns with SVG depends_on edges; flag nodes (m), question dependencies (q), note, escalate — dispose-to-refine external context. Payload: `{docText:'', head:{title,frontier,types:[]}, batch:[{id,type,name,description,depends_on:[]}]}`. Returns `{dispositions, flagged, questioned, escalated}`.
+- `breadboard-board.html` — **Shape Up breadboard**: places/affordances/wiring — Places as columns, Affordances (ui/code) as nodes, wires_to as SVG edges (solid=control, dashed=data); comment (c), flag, question wiring, strike, escalate. Payload: `{docText:'', head:{title,frontier,places:[]}, batch:[{id,place,kind,name,control,description,wires_to:[{to,flow}]}]}`. Returns `{dispositions, comments, flagged, struck, questioned, escalated}`.
+- `duel-board.html` — **best-of-N ELO ranker** ("quick voter") / general **swipe-sort surface**: the go-to board for any Tinder-style rapid disposal over a media or candidate batch (images, clips, audio, options) — not just ranking. Sort a batch into a total ranking by many small rounds where the human crowns the best of `N` contenders shown together (audio and/or text), instead of one absolute pass. The reusable gesture grammar that makes it fast: **LOW keys preview, HIGH keys commit** — auditioning a card can never accidentally dispose of it, one keypress commits, and undo makes mistakes cheap. Reach for this whenever the human must rapidly judge and dispose of media candidates by feel. `N = head.perRound` (default 2 = classic pairwise duel; larger `N` culls faster — the winner beats all others, so each round yields `N-1` pairwise ELO results). Client-side ELO (K=32); the next group is the `N` least-compared items (jittered). No full pass required — a live standings rail updates every round; the human submits whenever satisfied. Use to rank ≥ ~10 items where absolute scoring drifts but relative "which is better" is easy — especially **media** (voices, images, clips) that must be experienced, not read.
+  Keys: `1..N` play card i (repeat-press toggles between its samples) · `(N+1)..0` crown card i · `↑` **tie mode** (toggle on → crown-keys multi-select co-winners → `↑` commits: they tie at top and each beats the rest; `↓` cancels) · `↓` skip · `X` all-weak (demote every contender) · `U`/`Backspace` **undo** last vote (restores ratings + the exact group) · `Space` stop audio · `N` note · `E` escalate · `⏎` finish. Payload: `{docText:"", head:{title,frontier,perRound?}, batch:[{label, audio?:[url...], text?, note?}]}`. Returns `{dispositions:[{label, rating, wins, losses, ties, weak, comparisons, note, escalate}] (rank-sorted), ranking:[label...], votes:[{type, winner?|winners?, over?|cards?}], escalated}`.
+  **Media serving:** set `WK_BOARD_STATIC=<dir>`; `audio[]`/`img` URLs are paths under it (e.g. `/aeriva-a.m4a`). serve.mjs then serves that dir (byte-range for `<audio>` seeking, traversal-guarded). Text-only rounds need no static root.
+  **Reference launcher:** `~/projects/vta2/.ai/voice-duel/` (gen-payload.mjs + launch.sh) ranks 186 voice samples best-of-5 — the worked example this board was built from.
+- `voice-explorer.html` — **dimension explorer**: one measured batch viewed through many named
+  dimensions, one at a time. The left rail lists the dimensions (each with its two poles in plain
+  words); the right pane is the batch ranked by the active one, every row carrying a sparkline of
+  where it sits in the corpus range. `←→` switches dimension and re-sorts instantly — the gesture is
+  *re-view the same set through a different lens*, which is what makes a many-featured batch
+  navigable without a scatter plot or a legend. Quality **gates** hide unusable items (with their
+  excluded count always shown, never a silent filter), and a preference filter hides a named
+  sub-population. Complements duel-board: the explorer is for **understanding the space and setting
+  filters**, the duel is for **ranking what survives**. Keys: `←→` dimension · `↑↓` item · `1-5` play
+  sample i (LOW = preview) · `Space` stop · `K` keep · `X` cut · `P` star (HIGH/letters = commit) ·
+  `R` reverse sort · `G` toggle quality gates · `F` toggle preference filter · `C` note · `E`
+  escalate · `U`/`Backspace` undo · `PgUp`/`PgDn` page (a screenful in list, a decile-stride in
+  scatter) · `Home`/`End` jump to the ends · `⏎` submit. **Scoring** rides alongside: `]`/`[`
+  nudge a 0-10 score, `⇧1-5` set 2/4/6/8/10, `\` unrate — deliberately NOT the number keys, so
+  auditioning an item can never change its rating. Score is injected as the first dimension, so it
+  sorts, thresholds and plots like any measurement, and colours the scatter on a sequential ramp
+  (unrated renders as a hollow ring — absence of a judgement is not a low one). Cards accept
+  `kept`/`cut`/`promoted`/`note`/`score` on input, so a relaunch to pick up a template edit resumes
+  rather than discarding the human's work. Payload: `{docText:"", head:{title, frontier,
+  dimensions:[{key,label,desc,low,high,group,dp,preferHigh}]}, batch:[{label, audio?:[url...],
+  values:{key:num}, tags?:[], gateFail?:[reason]}]}`. Returns `{dispositions:[{label, kept, cut,
+  promoted, note, escalate, values}], shortlist, cut, promoted, escalated, filters, lastDimension}`.
+  Media serving as duel-board (`WK_BOARD_STATIC`).
+  **Reference launcher:** `~/projects/ai-jank/gwa_rip_voices/.ai/gwa/explore.sh` (+
+  `gen_explorer_payload.py`, `dimensions.py`) explores 691 voices across 22 acoustic dimensions —
+  `dimensions.py` is the worked example of the pattern that makes this board readable: a single
+  table mapping each machine feature to a human label, a one-line meaning, and its two poles.
+- `leaderboard-board.html` — **competition leaderboard**: display a ranking (duel-board's output feeds straight in) and dispose of it. Top-3 podium + full standings with score, W-L-T record, and an inline score sparkline bar. `↑↓` focus · `Space`/`M` mark keeper (shortlist) · `X` cut · `P` promote (star) · `C` note · `E` escalate · `⏎` submit. Sorts by score desc. Payload: `{docText:"", head:{title,frontier}, batch:[{label, score?|rating?, wins?, losses?, ties?, weak?, comparisons?, note?}]}`. Returns `{dispositions:[{label, rank, score, marked, cut, promoted, note, escalate}], shortlist, cut, promoted, escalated}`. Pipe a duel: run duel-board → feed its `dispositions` (or `ranking`) as this board's `batch` to review and act on the result.
+
+- `tour-board.html` — **field / hyperspace tour**: an n-dimensional batch projected to a 2-D point
+  cloud and rotated through hyperspace, so structure reveals itself by MOTION rather than by a
+  pre-chosen axis. Use when the batch has many measured dimensions and nobody yet knows which
+  combination matters — the complement to voice-explorer, which needs its dimensions named in
+  advance. The payoff gesture is **freeze-and-name** (`P`): the human watches until a view separates
+  the cloud meaningfully, freezes it, and names it; the frozen basis leaves in the result as
+  per-dimension weights. That is a human-authored latent dimension the machine could not have
+  labelled. Lenses (cheap keys, lose nothing): `Space` tour/freeze · `O` **seek** — projection
+  pursuit hill-climbs to the most structured plane, multi-start · `1-9` pull the view toward raw
+  dimension i · `←→` snap through saved/named views · `[`/`]` speed · `R` new random angle ·
+  `S` scale mode · `F` tag filter. Dispositions (letters): `P` name view · `L` link two points ·
+  `W` push onto an ordered walk (`⇧W` pop) · `K` keep · `X` cut · `C` note · `E` escalate ·
+  `U` undo · `⏎` submit. Payload: `{docText:"", head:{title, frontier, scale?:'center'|'z',
+  dims:[{key,label}], projections?:[{name,basis:{dim:{u,v}}}]}, batch:[{label, values:{key:num},
+  tags?:[], kept?, cut?, note?}]}`. Returns `{dispositions:[{label,kept,cut,note,escalate}],
+  projections:[{name, basis:{dim:{u,v}}, note}], links:[{from,to,note}], walk:[label...], kept,
+  cut, escalated, lastBasis, dims}`. Named projections re-enter as `head.projections` on a relaunch.
+  **Two findings are baked in — do not "simplify" them back out:**
+  (1) **default scaling is centering, NOT z-scoring.** Z-scoring makes the cloud isotropic and
+  deletes the variance that both PCA and pursuit search on; on a 3-cluster synthetic where signal
+  dims carried 12x the noise dims' variance, z-scoring dropped pursuit *below random search*. `z`
+  stays available via `head.scale` for genuinely mixed units, and `S` flips it live so the choice
+  is visible rather than buried.
+  (2) **the seek index is NEGATIVE KURTOSIS** of the sphered projection, chosen by bake-off against
+  ground-truth cluster separation — negative-entropy "clumpiness" scored rho 0.175 / 7-of-20
+  cold-start climbs because it chases outliers, while negative kurtosis scored rho 0.643 / 20-of-20.
+  Plain kurtosis is *anti*-correlated (rho -0.643). Sub-Gaussian is the multimodality signal.
+
+- `tour-board-standalone.html` — **server-free tour**: the same board as `tour-board.html`, built to
+  run with nothing behind it. Two differences and no others. (1) It still takes an injected payload
+  at the sentinel, but **falls back to a built-in synthetic batch** (3 clusters planted in dims 2 and
+  5 of 8, seeded so it is identical every load) when opened with none — so a bare `file://` open, a
+  static host, or a published artifact all give a working board. (2) `⏎` **always renders the result
+  JSON on screen** with a copy button, and *additionally* POSTs to `/submit` when there is an origin
+  to post to. Written as a page fragment (no html/head/body wrapper) so it publishes as an artifact
+  as-is. Use it to show the board to someone, to hand a board to a human who is not sitting in front
+  of a running agent (they copy the JSON back), or to publish one. For the normal agent loop use
+  `tour-board.html` — this variant's on-screen panel is dead weight there. Payload and return
+  contract are identical to tour-board, plus `head.projections` re-entry.
+
+## Durable boards — `serve-static.sh` (the board outlives the agent)
+
+`serve.mjs` is one-shot by design: it blocks on a single submit, exits, and dies with the agent that
+spawned it. That is right for the agent loop and wrong for every other use — showing a board to
+someone, leaving one open while you think, handing one to a human who is not in front of an agent.
+Those need the board to outlive the conversation.
+
+```bash
+"$SKILL/serve-static.sh" tour-board-standalone.html                 # demo fallback, auto port, opens
+"$SKILL/serve-static.sh" tour-board-standalone.html paths.json      # real payload; human copies JSON back
+"$SKILL/serve-static.sh" tour-board-standalone.html --port 8731     # pin it so the tab stays put
+"$SKILL/serve-static.sh" --stop
+```
+
+It stages the template (injecting a payload at the sentinel if given), serves it with `nohup` +
+`disown` so the process **reparents to PID 1** and survives the caller being reaped, writes a
+pidfile, and prints the URL. The trade is explicit: a static host has no `/submit`, so dispositions
+come back through the template's on-screen JSON panel. The script **refuses any template without
+that panel** rather than let a board POST into the void — only `tour-board-standalone.html`
+qualifies today. Everything is validated and staged to a temp file **before** the running board is
+stopped, so a typo'd payload or a wrong template name leaves the board you were using untouched.
+
+## Composition, not templates
+
+`SHAPE-layers.md` defines the three layers every board is built from — **view** (how data becomes
+marks), **lens** (changes what is shown, commits nothing, owns the cheap keys), **dispose** (what
+the human asserts, owns the letters). The governing law is that a lens can never lose work; if a
+control can, it is a disposition and belongs on a letter. Read it before adding a board or a key.
+It supersedes `SHAPE-primitives.md`, whose flat twelve-primitive list had no slot for the lens
+layer and was consequently bypassed by every board built after it.
+
+## Q&A board — contract
+
+```
+in   { docText, head?:{title,frontier}, batch:[ { q, choices:[ { label, what_changes } ], anchor?, id?, parent?, tier? } ] }
+out  { dispositions:[ ... ], escalated:[q_text], explained:[q_text], asked:[q_text], extended:[{branch,q,levels}], expanded:[id], frontier:{answered,open,latent,total} }
+```
+
+- `docText` — the current (in-memory) shape doc, inlined. Never a path; the loop
+  holds the live doc and need not flush to disk.
+- `batch[].anchor` — OPTIONAL. The doc element a question probes, e.g.
+  `"inviolate:2"`. Display-only: it labels the card so the human sees which element
+  is under the knife. No cross-card behavior.
+
+`dispositions[]` entries, one per card:
+
+```
+{ q, picks, pick_indices } choices picked — arrays (multi-select; a single pick is a 1-element array)
+{ q, custom }              free-text answer
+{ q, skip:true }           skipped (also the default for untouched active cards)
+{ q, escalate:true }       human hit escalate — route this q to a Workshop transform
+{ q, explain:true }        human wants agent to elaborate on this item (also in explained[])
+{ q, ask:true }            human wants an interactive Q&A thread on this item (also in asked[])
+```
+
+`explained[]` — the `q` of every explain-requested item; caller re-enters chat with expanded context
+on each, then may offer a follow-up board with the expansion inlined.
+
+`asked[]` — the `q` of every ask-requested item; caller ends the board loop and opens an
+interactive back-and-forth in the main console, scoped to that item.
+
+Cards are **multi-select**: `1`-`5` toggle choices on/off, so a card can carry several
+picks. `picks[]` holds the chosen labels, `pick_indices[]` the 0-based indices (sorted).
+`s`/`c`/`e` are exclusive — they clear any picks.
+
+`escalated[]` — the `q` of every escalate; the caller routes each to a **thought-wright**
+Workshop transform (fork into framings / adjudicate A vs B / lens), the board does not.
+See the `thought-wright` skill for verb selection and re-boarding protocol.
+
+### Decision-tree depth (seed γ) — prebake a tree, walk it as a linear queue
+
+Give a card `id`, `parent` (another card's `id`), and `tier` (0-based depth) to make the batch a
+tree. The board renders it not as a nested outline but as a **flat, append-only queue**: only
+**roots** (`parent==null`) are queued at first; every deeper card is **latent** — prebaked but not
+yet in the list. The polarity is **depth over breadth**: author 100 questions easy→brutal down each
+branch, the human answers ~10 by drilling only where it matters. A flat payload (no `id`/`parent`/`tier`)
+is just the all-roots case — every card queued from the start — so old payloads are unchanged.
+
+Expansion is **immediate**, driven by the answer:
+
+- **Answering a branch** (a pick or custom answer on a card that has children) **expands it on the
+  spot** — its prebaked children append to the **END** of the queue (never nested inline) with a
+  `↳ parent` breadcrumb, and the answered card **collapses to a one-line receipt**. `x` on a branch
+  does the same reveal without answering (expand at any depth, to peek ahead).
+- **`x` on a leaf** (no prebaked children) sets a **growth request** — nothing to reveal client-side,
+  so it rides out as `{ q, extend:1, branch:id }` and an `extended:[{branch,q,levels}]` summary. The
+  caller consumes this as the **llm cycle**: generate that branch's children next round, a re-offer,
+  never a commit.
+- **Enter only submits.** It is guarded: if any queued card is still unanswered, the first Enter arms
+  (`⏎ again to submit — N still open`) and any other key cancels; it commits immediately only when
+  nothing is open. This kills the cold-board and reflex double-tap submits.
+
+The footer shows the live **frontier**: `answered / open / latent` (plus `N growth` when leaf growth
+requests are pending). The result echoes `frontier:{answered,open,latent,total}` and `expanded:[id]`
+(branches whose children were appended). Dispositions are emitted for **queued cards only** — cards
+never appended were never shown, so they are omitted (not defaulted to skip).
+
+Author the batch in any order — the board queues roots first and appends children by `parent` as the
+human expands. The caller owns tree growth: prebaked depth reveals for free, and a leaf's `extend`
+request is the signal to generate more.
+
+## path-board — contract
+
+```
+in   { docText:"", head:{ title, frontier, forks:[{id,text}] },
+       batch:[ { id, archetype, grade, thesis, milestones:[{m,note}],
+                 leans, risks, trades, forkFrom } ] }
+out  { dispositions:[ { id, archetype, struck, struck_milestones:[m], custom, escalate } ],
+       invalidated:[id],   // whole paths struck
+       escalated:[id] }    // paths sent to a Workshop transform
+```
+
+Polarity is **elimination, not selection**: the human strikes LOSERS with territory
+knowledge; whatever survives un-struck carries forward. Do not ask it to pick a winner.
+(`docText` must be `""` — the header context rides in `head`; the engine still validates
+`docText` as a string.)
+
+## Invoke
+
+Both boards run through the same engine; `WK_BOARD_TEMPLATE` picks the board. Paths
+below use `$SKILL` = this skill's directory (where this SKILL.md lives, e.g.
+`~/.claude/skills/shape-board`).
+
+```bash
+# Q&A board (default template)
+node "$SKILL/serve.mjs" /tmp/qa.json > /tmp/qa.result.json
+
+# path-board (columns)
+WK_BOARD_TEMPLATE=path-board.html node "$SKILL/serve.mjs" /tmp/paths.json > /tmp/paths.result.json
+```
+
+Run `serve.mjs` in the **background** so the agent is not locked while the human works —
+you are notified when they submit. The server opens the browser (`open`; set
+`WK_BOARD_NO_OPEN=1` for headless) and blocks on a single POST /submit fired by
+<kbd>Enter</kbd>; diagnostics go to stderr, the `{dispositions, …}` object to stdout.
+
+Port defaults to `0` — the OS assigns a free ephemeral port and the actual URL is printed
+to stderr. Do NOT pin `WK_BOARD_PORT` to a fixed value: it becomes a global singleton and a
+stale board from another project will squat it and steal the human's submit (960ff902).
+**To stop the URL moving on every relaunch within one session, set `WK_BOARD_SESSION=<key>`**
+instead of pinning a port: the port is derived deterministically from the key into 49152–65535,
+so it is stable across relaunches for that session but distinct per session/project (no global
+singleton), and falls back to an ephemeral port if the derived one is busy. This is the sanctioned
+way to get a stable tab; `WK_BOARD_PORT` remains for the rare case you truly need an exact number.
+`node` may be shadowed by a broken nvm shell function — use an absolute node path (e.g.
+`/opt/homebrew/bin/node`) if it loops on `_load_nvm`.
+
+## Keyboard reference
+
+Q&A board:
+```
+1-5   toggle choice N (multi-select)   s   skip
+c     custom (free-text)               e   escalate → Workshop transform
+x     expand a branch now (any layer); on a leaf = request growth from the agent
+a     ask → agent opens Q&A on item    ?   explain → agent elaborates item
+↑ ↓   move between cards               ⏎   submit (arms first if any card is still open)
+```
+(Answering a branch expands it immediately — children append to the end of the queue with a breadcrumb. Enter only submits.)
+
+path-board:
+```
+← →   move between paths (columns)     space  strike a milestone (invalidate step)
+↑ ↓   move between milestones          x      strike the whole path (invalidate route)
+c     customize (steer note)           e      escalate → Workshop
+⏎     submit
+```
+
+## Live channel — generated depth, scrolling window (LIVE mode, seed δ)
+
+A second engine, `serve-live.mjs` + `board-live.html`, runs the board as a **persistent channel**
+instead of a one-shot. The human answers a shallow seed layer while depth is **generated ahead** of
+them, so the interview never stalls. It holds standing state (the opposite trade from the one-shot
+engine), chosen for one reason: **no downtime**. Use it for a live interview that deepens on demand;
+use the one-shot `serve.mjs` for a fixed batch the caller composes.
+
+```
+WK_BOARD_GEN=claude node "$SKILL/serve-live.mjs" seed.json 2>server.log > result.json   # persistent — exits only on /finish
+```
+Generation and reconcile both default to **sonnet** (goal-steered, sharp). Override per role with
+`WK_BOARD_GEN_MODEL=haiku` (cheaper/faster frontier) or `WK_BOARD_RECON_MODEL`. `$SKILL/seed.json` is a
+canonical steered seed — copy it, replace `docText` + `head.northStar` with your project's, keep 5-10
+simple flat seed questions.
+
+**Seed** is the same shape (`{docText, head?, batch:[{id,q,choices}]}`); `head` may declare
+`{maxDepth, width, northStar, minContext, sections}`. Seed SHOULD be 5-10 dead-simple flat questions (no `parent`) — the
+width hides generation latency. `head.maxDepth` sets where threads bottom out (fuzzy→2, shaping→3,
+spec-ready→4-5; default 3). `head.width` sets the reconcile cadence (default = seed count).
+
+**Steering (`head.northStar` + docText).** This is what makes the board a *context-control* tool. A
+one-line `head.northStar` goal — "produce a build-ready one-page shape: what it is, who for, the core
+interaction, riskiest assumption, definition of done" — is injected verbatim into BOTH the generation
+and reconcile prompts (via `steer()`), alongside the live shape doc. Every generated question is told
+to drive toward the goal and skip anything that doesn't; reconcile drops off-goal questions. The
+generator is also told the N follow-ups must form a coherent SET covering the parent from distinct
+angles, not N restatements. Without a `northStar` the board still works (questions just aren't goal-
+biased). For higher-quality authoring set `WK_BOARD_GEN_MODEL=sonnet` (slower per layer; the seed
+width covers it) instead of the default haiku.
+
+**The list + the window (the human's model).** All eligible questions — seeds plus generated children
+whose parent has been answered — form one continuous ordered list, answered and open alike. The
+`.cards` pane is a **scrolling window** over it: as the focus descends, answered questions glide up and
+out of view (native smooth-scroll, never deleted); `↑`/scroll brings them back to retrieve and
+re-answer. A generated child stays hidden in the **reserve** until its parent is answered, then joins
+the list. Threads end at `maxDepth`.
+
+**Generation is server-side** (`WK_BOARD_GEN=claude`). The instant the human answers a card AND moves
+off it, the page POSTs `/flush`; the server spawns `claude -p --model $WK_BOARD_GEN_MODEL` (haiku) with
+the parent + its committed answer + all prior answers as context + an avoid-list of asked questions,
+and queues the flat `{questions:[...]}` result for the page's next `/poll`. No external Monitor or
+workflow — the server is the channel to Claude. (Move-off, not on-select, is deliberate: the child is
+generated from the FINAL answer, so it is answer-influenced.)
+
+**Reconcile is the smart-gardener pass** (`WK_BOARD_RECON_MODEL=sonnet`). It fires automatically every
+`head.width` answers OR on demand (`r`), POSTing `/reconcile {answered, open, sections}`; sonnet returns
+`{drop, rewrite, sections, conflicts}`: **prune** redundant/off-goal OPEN questions, **rewrite** weak
+wording, maintain a **sectioned shape doc**, and **flag contradictions**. Pruned questions leave the
+list (still in the `d` depth-view, tagged `pruned`); answered questions are never touched.
+
+**Sectioned shape doc.** The left doc pane is an addressable set of sections. Keys are seeded from
+`head.sections` (each `{key,title}`) and/or derived by sonnet from the `northStar` clauses. Each reconcile
+rewrites a section's text ONLY when its driving questions have closed (no speculation), returns the full
+set every pass, and the client merges by key and flags what changed. Conflicts render as a banner + a
+`⚠` footer badge. A `filled/total sections` count in the pane doubles as a convergence signal.
+
+**Other controls.** `v` vetoes a question with a one-line reason that steers generation away from it
+(`vetoes` → the gen prompt's negative-steering list). `x` force-deepens past the depth cap. `head.minContext`
+(default 3) holds ALL generation until the first N answers set the frame. `GET /cost` and the footer show a
+running token/USD tally across every `claude -p` spawn.
+
+Endpoints: `POST /flush` (deepen one card) · `POST /reconcile` (prune/rewrite the open set) ·
+`POST /inject {questions}` (queue externally-generated follow-ups) · `GET /poll` (page pulls queued
+questions ~1s) · `POST /finish` (human's `⏎` with nothing open → final JSON to stdout, exit 0).
+
+Env: `WK_BOARD_GEN=claude` enables server-side generation; `WK_BOARD_GEN_MODEL` (default haiku),
+`WK_BOARD_RECON_MODEL` (default sonnet), `WK_BOARD_MAX_DEPTH` (overrides `head.maxDepth`),
+`WK_BOARD_PORT`, `WK_BOARD_CHAN` (flush-file dir). Keyboard: `1-5` toggle · `s/c/e/a/?` dispositions ·
+`x` force-deepen now · `d` full-depth inspector · `↑↓` scroll/retrieve · `⏎` finish.
+
+**Agent-side:** launch in the background and let the harness wake you on exit — the `/finish` (exit 0)
+IS the wake signal, and a stale-tab-safe port matters (see seed β). Generation and reconcile are
+self-contained in the server; the agent need only serve and read `result.json` on exit.
+
+## Async loop — many one-shot boards, agent off the console (seed β)
+
+The engine is one-shot by design (serve → block → submit → `exit 0`). "Async" is NOT a
+persistent server — it is the AGENT running async around a *sequence* of one-shot boards.
+This keeps the engine host-agnostic (no standing state) and makes the offer≠commit invariant
+hold for free: each board is an offer, and between boards the agent only *composes the next
+offer* — it never commits on the human's behalf.
+
+The loop (the human never returns to the chat console between rounds):
+
+```
+1. write payload-N.json
+2. serve it in the BACKGROUND:  node "$SKILL/serve.mjs" payload-N.json > result-N.json
+   (the submit → exit 0 IS the wake signal — you are notified when the human hits Enter)
+3. on notification, read result-N.json  (the structured disposition)
+4. COMPOSE payload-(N+1).json from it — a fresh OFFER (never a commit)
+5. go to 2, until the human's disposition ends the loop
+```
+
+Use the harness's background-run + wake-on-exit (or Monitor watching `result-N.json`). **Hard
+invariant:** step 4 is *re-offer only*. An agent that acts on a disposition instead of
+re-boarding it violates inviolate #1 (the human's Enter is the only commit).
+
+**New-tab per round:** with the OS-assigned port each round opens a fresh tab. This is the
+safe default — do NOT pin `WK_BOARD_PORT` to force same-tab refresh, as a fixed port is a
+cross-project singleton that lets a stale board steal the submit (960ff902). If same-tab
+reuse is genuinely wanted, that is a deliberate caller opt-in that accepts the collision risk
+and must guard the port itself (`lsof` first).
+
+## Context-follow — the doc pane tracks focus (seed α, Q&A board)
+
+On the Q&A board, `batch[].anchor` is no longer display-only: if the anchor text appears in
+`docText`, focusing that card scrolls the left doc pane to the matching section and flashes it.
+Author anchors as substrings of `docText` to light them up; anchors absent from the doc are a
+graceful no-op. Keyboard-driven (rides the existing `↑↓` focus), commits nothing.
+
+## Display principles (Tufte)
+
+Boards are context-CORRECTION surfaces — the value is the *delta* between the model's
+categorization and the human's. So render the model's guess densely and honestly enough
+that the wrong placement jumps out at a glance. Every new pattern honors these:
+
+- **Maximize data-ink.** Show disposition with weight/opacity, not loud chips or color-shouting.
+  Struck = dimmed/line-through, not red-screamed. Reserve the one bright accent for *focus only*.
+- **Small multiples.** Identical frames, one variable differing — the eye scans the row. (path-board
+  columns already are this; lean in.)
+- **Direct labeling, never legends.** Label on the mark, data on the page.
+- **Smallest effective difference.** State via subtle contrast; don't raise the volume past what the
+  eye needs to separate items.
+- **Micro/macro.** Support both the glance (which column is crowded) and the detail (the one flagged node).
+- **No hover / no mystery-meat.** Tufte's ban on tooltips IS the no-mouse keyboard inviolate — allies,
+  not tensions. Translate his *static-print* density to keyboard-live navigation (small multiples,
+  data-ink, sparklines survive; a raw 900-number print table does not).
+
+> **Sparklines — the sharpest single lever.** Give quantitative cells word-sized inline graphics
+> (a tiny bar/trend) instead of flat text: the matrix's `$1999`/`18h` cells become a field of small
+> marks and the outlier stands out instantly. That is Tufte density and delta-spotting in one move —
+> the highest-leverage upgrade to any board carrying numbers.
+
+## Persisting & self-improvement
+
+This skill is meant to **grow through use**. A board is a `<template>.html` + a payload contract; every
+real session is a chance to bank a new one or harden an old one. When a board is invoked, the agent
+carries this protocol:
+
+- **Persist new boards.** If a session produces a genuinely new board pattern (new gesture, new payload
+  shape) or a reusable launcher, save it INTO this skill dir: the `*.html` template beside its siblings,
+  a one-line entry in the template list above (name → gesture → payload/return), and — if it has a worked
+  example — a pointer to the launcher (as duel-board points to `voice-duel/`). A board that only lived in
+  one session and was never saved is a board rebuilt from scratch next time; don't pay that twice.
+- **Harden through friction.** When a control is remapped, a key collides, or a gesture confuses the human
+  mid-session, fold the fix back into the template AND note the failure mode under **Health** so the next
+  agent skips the bruise. Treat each "that's busted" as a durable lesson, not a one-off patch.
+- **Capture the learning, not just the fix.** Append a dated line to this skill's `HUMAN_REVIEW.md`
+  (what changed, why, session-id) so the skill's evolution is auditable and the reasoning survives.
+- **Templates cache at boot.** `serve.mjs` reads the template ONCE at startup and serves that string; a
+  browser refresh will NOT pick up edits to a `*.html` template — the server must be restarted. Always
+  relaunch after editing a template.
+
+## Health
+
+- **A relaunch wiped the previous run's result** — a launcher that does
+  `node serve.mjs payload.json > result.json` truncates `result.json` the instant the
+  server STARTS, not when it submits. Any relaunch (to pick up a template edit, to
+  change a payload) therefore destroys the prior round's dispositions BEFORE they can
+  be read back in. This ate a completed 186-voice duel ranking and, separately, a set of
+  explorer marks. **Always write through a temp and move on success:**
+  `node serve.mjs payload.json > result.json.partial && mv result.json.partial result.json`.
+  The bug is silent — the file is simply empty afterwards, which reads as "the human
+  submitted nothing" rather than as data loss, and it is a strong candidate for the
+  earlier unexplained "0 votes" report. Both reference launchers are now fixed.
+
+- **Blank cards / "docText must be a string"** — payload malformed; the server
+  prints the reason to stderr and exits 1 before serving.
+- **Browser did not open** — visit the URL printed on stderr manually.
+- **Nothing returns** — the human has not hit Enter yet; the process blocks by
+  design until one submit arrives.
+- **Template edits not showing** — `serve.mjs` caches the HTML at boot; restart the server (a page
+  refresh serves the stale copy). See *Persisting & self-improvement*.
+- **duel-board: votes not registering / standings not moving** — usually **tie mode**: `↑` enters a
+  mode where crown-keys only *select* co-winners and ratings do not move until `↑` commits. The mode
+  banner in the header shows when it is active; `↓` cancels. Submitting from tie mode with nothing
+  committed yields zero votes. The board carries an on-screen action HUD (bottom-left) that echoes the
+  last key and action — read it to distinguish "key not received" from "mode swallowed it".

@@ -1,0 +1,26 @@
+{
+  "docText": "Shaping a new thing from a vague idea into something buildable. Start simple; each answer steers the next, sharper question. The interview IS the tool — it controls what context we gather. Replace this docText and the northStar below with your own project's before launching.",
+  "head": {
+    "title": "shape · live",
+    "frontier": "answer to unfold deeper",
+    "maxDepth": 4,
+    "northStar": "Produce a build-ready one-page shape: what the thing IS, who it's for, the one core interaction that must feel right, the riskiest assumption to test first, and a concrete definition of done. Every question should close a gap in that shape.",
+    "sections": [
+      { "key": "what", "title": "What it is" },
+      { "key": "who", "title": "Who it's for" },
+      { "key": "core", "title": "Core interaction" },
+      { "key": "risk", "title": "Riskiest assumption" },
+      { "key": "done", "title": "Definition of done" }
+    ]
+  },
+  "batch": [
+    { "id": "s1", "q": "What are you making?", "choices": [{"label":"A tool"},{"label":"A service"},{"label":"A library"},{"label":"A document"}] },
+    { "id": "s2", "q": "Who is it for?", "choices": [{"label":"Just me"},{"label":"My team"},{"label":"Customers"},{"label":"The public"}] },
+    { "id": "s3", "q": "How finished does it need to be?", "choices": [{"label":"A rough sketch"},{"label":"A working draft"},{"label":"Production-ready"}] },
+    { "id": "s4", "q": "What matters most?", "choices": [{"label":"Speed to build"},{"label":"Correctness"},{"label":"How it feels to use"},{"label":"Low cost to run"}] },
+    { "id": "s5", "q": "How big is it?", "choices": [{"label":"One afternoon"},{"label":"A few days"},{"label":"Weeks"},{"label":"Open-ended"}] },
+    { "id": "s6", "q": "Where does it run?", "choices": [{"label":"My laptop"},{"label":"A server"},{"label":"The browser"},{"label":"Someone else's cloud"}] },
+    { "id": "s7", "q": "What's the riskiest part?", "choices": [{"label":"The idea itself"},{"label":"The hard technical bit"},{"label":"Getting people to use it"},{"label":"Nothing obvious yet"}] },
+    { "id": "s8", "q": "How do you know it worked?", "choices": [{"label":"It runs"},{"label":"I use it daily"},{"label":"Others adopt it"},{"label":"A number goes up"}] }
+  ]
+}

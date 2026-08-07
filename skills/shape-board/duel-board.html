@@ -1,0 +1,290 @@
+<!--
+  duel-board.html
+  Best-of-N ELO ranking board ("quick voter") — sort a batch by many small rounds where the human crowns
+  the best of N contenders shown together. N=2 is a classic pairwise duel; N>2 culls faster (the winner
+  beats all others, so each round yields N-1 pairwise ELO results).
+  Responsibilities:
+    - present perRound items (audio and/or text) side by side; human crowns one, ties all, skips, or demotes all
+    - update client-side ELO after each round; pick the next group by information (least-seen, jittered)
+    - keep a live running standings rail; let the human stop and submit at any point
+    - POST { dispositions:[{label, rating, wins, losses, ties, weak, comparisons, note}], ranking:[label...], votes:[...], escalated:[label] }
+  Keys: 1..N play card i · (N+1)..0 crown card i · ↑ tie · ↓ skip · X all-weak · Space stop · N note · E escalate · ⏎ finish.
+  Media (audio/img) is fetched from serve.mjs static root (WK_BOARD_STATIC). perRound = head.perRound (default 2).
+  Payload injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>duel-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --accent:#8ab4ff; --win:#6ee7a8; --esc:#f08fb0; --weak:#f0788a; --chip:#262b34; --focus:#e2b341; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; } header .frontier { color:var(--dim); }
+  .bar { height:4px; background:var(--chip); border-radius:2px; margin-top:8px; overflow:hidden; }
+  .bar > i { display:block; height:100%; background:var(--win); width:0; transition:width .2s; }
+  .main { flex:1; display:grid; grid-template-columns:1fr minmax(220px,300px); gap:0; overflow:hidden; }
+  .arena { display:flex; gap:12px; align-items:stretch; padding:18px; overflow:hidden; }
+  .card { flex:1 1 0; min-width:0; background:var(--panel); border:2px solid var(--edge); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+  .card.sel { border-color:var(--win); box-shadow:0 0 0 2px var(--win) inset; }
+  .card .selmark { color:var(--win); font-weight:700; font-size:11px; }
+  #mode { color:var(--win); font-weight:700; }
+  .card .side { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--accent); font-weight:700; }
+  .card .label { font-size:17px; font-weight:700; word-break:break-word; }
+  .card .meta { color:var(--dim); font-size:11px; }
+  .card .note { color:var(--focus); font-size:11px; }
+  .card .clips { margin-top:auto; display:flex; flex-direction:column; gap:5px; }
+  .card .clip { display:flex; align-items:center; gap:6px; }
+  .card .clip button { background:var(--chip); border:1px solid var(--edge); color:var(--ink); border-radius:5px; padding:3px 8px; cursor:pointer; font:inherit; font-size:11px; }
+  .card .clip button.playing { background:var(--win); color:#0f1116; }
+  .card .keyhint { display:flex; justify-content:space-between; font-size:11px; }
+  .card .keyhint .play { color:var(--dim); } .card .keyhint .pick { color:var(--win); font-weight:700; }
+  .rail { border-left:1px solid var(--edge); background:var(--panel); overflow-y:auto; padding:12px; }
+  .rail h4 { margin:0 0 8px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  .rank { display:flex; justify-content:space-between; padding:2px 6px; border-radius:4px; font-size:12px; }
+  .rank.live { color:var(--focus); } .rank .r { color:var(--dim); }
+  footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+  #hud { position:fixed; left:8px; bottom:44px; z-index:50; font-size:11px; color:var(--dim); background:rgba(15,17,22,.9); border:1px solid var(--edge); border-radius:5px; padding:3px 8px; pointer-events:none; max-width:60vw; }
+  #hud.err { color:#fff; background:#7a2233; border-color:#f0788a; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1><div class="frontier" id="frontier"></div><div id="mode"></div>
+  <div class="bar"><i id="prog"></i></div>
+</header>
+<div class="main">
+  <div class="arena" id="arena"></div>
+  <div class="rail"><h4>standings (live)</h4><div id="rankings"></div></div>
+</div>
+<footer>
+  <div id="legend"></div>
+  <div id="count"></div>
+</footer>
+<div id="hud">ready — press a key</div>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const items = (PAYLOAD.batch || []).map((it, i) => ({
+  i, label: it.label, audio: it.audio || [], text: it.text || null, note: it.note || null,
+  rating: 1500, wins: 0, losses: 0, ties: 0, weak: 0, comparisons: 0, escalate: false,
+}));
+const N = items.length;
+const PER = Math.max(2, Math.min(9, head.perRound || 2));   // contenders per round (2..9)
+const K = 32;                                               // ELO sensitivity
+// select keys: crown card i. For PER<=5 use the high number row (6..0) so low numbers stay "play".
+const NUMROW = ['1','2','3','4','5','6','7','8','9','0'];
+const PLAY_KEYS = NUMROW.slice(0, PER);
+const PICK_KEYS = (PER <= 5) ? NUMROW.slice(5, 5 + PER) : NUMROW.slice(0, PER); // fallback: same keys pick if too many
+// with best-of-PER each round yields PER-1 pairwise results; target rounds to see each item ~log2(N) times
+const TARGET = Math.max(N, Math.round(N * Math.max(2, Math.log2(Math.max(2, N))) / (PER - 1)));
+const votes = [];
+let group = [];                                             // current contenders (item refs)
+let lastKey = '';
+let tieMode = false;                                        // ↑ toggles; while on, crown keys multi-select co-winners
+let tieSet = new Set();                                     // slot indices selected as co-winners
+const history = [];                                         // undo stack: state snapshots taken before each vote
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+const AZ = 'ABCDEFGHI';
+document.getElementById('title').textContent = head.title || ('Pick the best of '+PER);
+document.getElementById('frontier').textContent = head.frontier || '';
+document.getElementById('legend').innerHTML =
+  '<kbd>'+PLAY_KEYS.join('</kbd><kbd>')+'</kbd> play (toggle samples) · <kbd>'+PICK_KEYS.join('</kbd><kbd>')+'</kbd> crown · '
+  + '<kbd>↑</kbd> tie-mode · <kbd>↓</kbd> skip · <kbd>X</kbd> all weak · <kbd>U</kbd> undo · <kbd>Space</kbd> stop · <kbd>N</kbd> note · <kbd>E</kbd> escalate · <kbd>⏎</kbd> finish';
+
+// ---- pairing: the PER least-compared items (jittered), avoid exact-repeat group ----
+function pickGroup(){
+  if (N < PER) return items.slice();
+  let g;
+  for (let tries = 0; tries < 6; tries++) {
+    const pool = [...items].sort((p,q) => p.comparisons - q.comparisons || Math.random() - 0.5);
+    // take a jittered window from the least-compared front so groups vary round to round
+    const front = pool.slice(0, Math.min(N, PER + 4));
+    g = front.sort(() => Math.random() - 0.5).slice(0, PER);
+    const key = g.map(x => x.i).sort((a,b)=>a-b).join('-');
+    if (key !== lastKey) { lastKey = key; break; }
+  }
+  return g.sort(() => Math.random() - 0.5);   // random display order (no positional bias)
+}
+
+function expected(ra, rb){ return 1 / (1 + Math.pow(10, (rb - ra) / 400)); }
+function pairResult(a, b, sa){                  // sa = score for a (1 win / 0 loss / .5 tie)
+  const ea = expected(a.rating, b.rating);
+  a.rating += K * (sa - ea);
+  b.rating += K * ((1 - sa) - (1 - ea));
+}
+
+// ---- audio ----
+let audioEls = [];
+let clipToggle = {};                              // slot -> which clip the next play-key press uses (toggles 1↔2)
+function stopAll(){ audioEls.forEach(a => { a.pause(); a.currentTime = 0; }); document.querySelectorAll('.clip button').forEach(x=>x.classList.remove('playing')); }
+function playCard(slot){                          // play ONE clip; repeated presses toggle between samples 1 and 2
+  stopAll();
+  const els = audioEls.filter(a => Number(a.dataset.slot) === slot);
+  if (!els.length) return;
+  const idx = (clipToggle[slot] || 0) % els.length;
+  clipToggle[slot] = idx + 1;                     // next press → next sample
+  const el = els[idx];
+  const btn = document.querySelector('.clip button[data-for="'+el.dataset.id+'"]');
+  if (btn) btn.classList.add('playing');
+  el.currentTime = 0; el.play().catch(()=>{});
+  el.onended = () => { if (btn) btn.classList.remove('playing'); };
+}
+
+function render(){
+  const arena = document.getElementById('arena'); arena.innerHTML = '';
+  group.forEach((it, slot) => {
+    const card = document.createElement('div'); card.className = 'card' + (tieMode && tieSet.has(slot) ? ' sel' : '');
+    let clips = '';
+    it.audio.forEach((src, j) => {
+      const id = slot + '-' + j;
+      clips += '<div class="clip"><button data-for="'+id+'" data-slot="'+slot+'">▶ clip '+(j+1)+'</button>'
+        + '<audio data-slot="'+slot+'" data-id="'+id+'" src="'+esc(src)+'" preload="none" controls></audio></div>';
+    });
+    card.innerHTML = '<div class="side">'+AZ[slot]+(tieMode && tieSet.has(slot) ? ' <span class="selmark">✓ co-winner</span>' : '')+'</div>'
+      + '<div class="label">'+esc(it.label)+'</div>'
+      + (it.text ? '<div class="meta">'+esc(it.text)+'</div>' : '')
+      + '<div class="meta">elo '+Math.round(it.rating)+' · '+it.comparisons+' seen</div>'
+      + (it.note ? '<div class="note">✎ '+esc(it.note)+'</div>' : '')
+      + '<div class="clips">' + clips
+      + '<div class="keyhint"><span class="play">play '+PLAY_KEYS[slot]+'</span><span class="pick">crown '+PICK_KEYS[slot]+'</span></div></div>';
+    arena.appendChild(card);
+  });
+  audioEls = Array.from(document.querySelectorAll('audio'));
+  document.querySelectorAll('.clip button').forEach(btn => btn.onclick = () => playCard(Number(btn.dataset.slot)));
+  // live standings
+  const ranked = [...items].sort((p,q) => q.rating - p.rating);
+  const rail = document.getElementById('rankings'); rail.innerHTML = '';
+  const inGroup = new Set(group);
+  ranked.forEach((it, r) => {
+    const el = document.createElement('div');
+    el.className = 'rank' + (inGroup.has(it) ? ' live' : '');
+    el.innerHTML = '<span><span class="r">'+(r+1)+'.</span> '+esc(it.label)+(it.escalate?' <span style="color:var(--esc)">▸</span>':'')+(it.weak?' <span style="color:var(--weak)">▽'+it.weak+'</span>':'')+'</span>'
+      + '<span class="r">'+Math.round(it.rating)+' · '+it.wins+'-'+it.losses+(it.ties?'-'+it.ties:'')+'</span>';
+    rail.appendChild(el);
+  });
+  document.getElementById('mode').textContent = tieMode
+    ? '● TIE MODE — '+PICK_KEYS.join('')+' toggle co-winners ('+tieSet.size+' picked) · ↑ commit · ↓ cancel'
+    : '';
+  document.getElementById('prog').style.width = Math.min(100, votes.length / TARGET * 100) + '%';
+  document.getElementById('count').innerHTML = '<b>'+votes.length+'</b> rounds · ~'+TARGET+' suggested · best-of-'+PER+' · undo:'+history.length;
+}
+
+function nextRound(autoplay){
+  stopAll();
+  clipToggle = {};                                // fresh round → each card's toggle starts at sample 1
+  tieMode = false; tieSet.clear();
+  group = pickGroup();
+  render();
+  if (autoplay && group[0] && group[0].audio.length) { try { playCard(0); } catch {} }
+}
+
+// snapshot every mutable field + the group + votes length BEFORE a vote, so undo() rolls back exactly
+function snapshot(){
+  history.push({
+    st: items.map(it => ({ r:it.rating, w:it.wins, l:it.losses, t:it.ties, k:it.weak, c:it.comparisons, e:it.escalate, n:it.note })),
+    g: group.map(x => x.i), v: votes.length,
+  });
+  if (history.length > 100) history.shift();
+}
+function undo(){
+  if (!history.length) return;
+  const s = history.pop();
+  s.st.forEach((o, i) => { const it = items[i];
+    it.rating=o.r; it.wins=o.w; it.losses=o.l; it.ties=o.t; it.weak=o.k; it.comparisons=o.c; it.escalate=o.e; it.note=o.n; });
+  group = s.g.map(i => items[i]);                 // return to the exact group you voted on
+  votes.length = s.v;
+  tieMode = false; tieSet.clear(); clipToggle = {};
+  stopAll(); render();
+}
+
+function crown(slot){                             // single winner: it beats every other contender
+  const winner = group[slot]; if (!winner) return;
+  snapshot();
+  winner.wins++;
+  group.forEach((loser, s) => { if (s === slot) return; loser.losses++; pairResult(winner, loser, 1); winner.comparisons++; loser.comparisons++; });
+  votes.push({ type:'best', winner: winner.label, over: group.filter((_,s)=>s!==slot).map(x=>x.label) });
+  nextRound(true);
+}
+function commitTie(){                             // multiple co-winners: each beats the rest, ties among themselves
+  const winners = [...tieSet].sort((a,b)=>a-b).map(s => group[s]);
+  if (winners.length === 0) { tieMode = false; render(); return; }   // nothing picked → just leave tie mode
+  snapshot();
+  const losers = group.filter((_, s) => !tieSet.has(s));
+  winners.forEach(w => { w.wins++; losers.forEach(l => { pairResult(w, l, 1); w.comparisons++; l.comparisons++; }); });
+  losers.forEach(l => l.losses++);
+  for (let a=0; a<winners.length; a++) for (let b=a+1; b<winners.length; b++) {
+    pairResult(winners[a], winners[b], 0.5); winners[a].comparisons++; winners[b].comparisons++; winners[a].ties++; winners[b].ties++;
+  }
+  votes.push({ type:'tie-best', winners: winners.map(x=>x.label), over: losers.map(x=>x.label) });
+  nextRound(true);
+}
+function allWeak(){                               // demote every contender (your "none deserve to advance")
+  snapshot();
+  group.forEach(it => { it.weak++; it.losses++; it.comparisons++; it.rating -= K * 0.75; });
+  votes.push({ type:'weak', cards: group.map(x=>x.label) });
+  nextRound(true);
+}
+function skip(){ snapshot(); nextRound(true); }
+
+function hud(msg, isErr){ const h = document.getElementById('hud'); if (!h) return; h.textContent = msg; h.className = isErr ? 'err' : ''; }
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  try {
+    if (k === ' ')          { stopAll(); hud('space → stop audio'); e.preventDefault(); return; }
+    if (k === 'u' || k === 'U' || k === 'Backspace') { const had = history.length; undo(); hud('undo → '+(had? 'rolled back (depth '+history.length+')' : 'nothing to undo')); e.preventDefault(); return; }
+    const pi = PLAY_KEYS.indexOf(k); if (pi !== -1 && pi < group.length) { playCard(pi); hud('key '+k+' → play card '+AZ[pi]+' ('+(group[pi]?group[pi].label:'?')+')'); e.preventDefault(); return; }
+    const ci = PICK_KEYS.indexOf(k);
+    if (ci !== -1 && ci < group.length) {
+      if (tieMode) { tieSet.has(ci) ? tieSet.delete(ci) : tieSet.add(ci); render(); hud('key '+k+' → toggle co-winner '+AZ[ci]+' ('+tieSet.size+' picked) — ↑ to commit'); }
+      else { const lbl = group[ci].label; crown(ci); hud('key '+k+' → crowned '+lbl+' · advanced'); }
+      e.preventDefault(); return;
+    }
+    if (k === 'ArrowUp')   {
+      if (tieMode) { commitTie(); hud('↑ → committed tie'); } else { tieMode = true; tieSet.clear(); render(); hud('↑ → TIE MODE on — pick co-winners with '+PICK_KEYS.join('')+', ↑ commits'); }
+      e.preventDefault(); return;
+    }
+    if (k === 'ArrowDown') { if (tieMode) { tieMode = false; tieSet.clear(); render(); hud('↓ → tie mode cancelled'); } else { skip(); hud('↓ → skipped round'); } e.preventDefault(); return; }
+    if (k === 'x' || k === 'X') { allWeak(); hud('X → all weak, group demoted · advanced'); e.preventDefault(); return; }
+    if (k === 'Enter') { hud('⏎ → submitting…'); submit(); e.preventDefault(); return; }
+    if (k === 'e' || k === 'E') { group.forEach(it => it.escalate = true); render(); hud('E → escalated group'); return; }
+    if (k === 'n' || k === 'N') { addNote(); return; }
+    hud('key "'+k+'" → no binding');
+  } catch (err) {
+    hud('ERROR on "'+k+'": '+err.message, true);
+    console.error(err);
+  }
+});
+
+function addNote(){
+  const which = window.prompt('Note on which card — letter '+AZ.slice(0,group.length).split('').join('/')+':', 'A');
+  const slot = AZ.indexOf((which||'').toUpperCase());
+  if (slot < 0 || slot >= group.length) return;
+  const it = group[slot];
+  const t = window.prompt('Note on '+it.label+':', it.note || '');
+  if (t != null) { it.note = t.trim() || null; render(); }
+}
+
+function submit(){
+  stopAll();
+  const ranked = [...items].sort((p,q) => q.rating - p.rating);
+  const dispositions = ranked.map(it => ({ label: it.label, rating: Math.round(it.rating),
+    wins: it.wins, losses: it.losses, ties: it.ties, weak: it.weak, comparisons: it.comparisons, note: it.note, escalate: it.escalate }));
+  const ranking = ranked.map(it => it.label);
+  const escalated = items.filter(it => it.escalate).map(it => it.label);
+  fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ dispositions, ranking, votes, escalated }) })
+    .then(() => { document.body.innerHTML = '<div style="padding:40px;font:16px ui-monospace">Submitted '+votes.length+' rounds — close this tab.</div>'; });
+}
+
+nextRound(false);
+</script>
+</body>
+</html>

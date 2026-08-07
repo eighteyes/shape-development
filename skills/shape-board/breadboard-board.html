@@ -1,0 +1,293 @@
+<!--
+  breadboard-board.html
+  Shape Up breadboard viz — renders Places (bounded contexts), Affordances (UI + code things), and
+  Connections (wiring between affordances) as an interactive SVG graph for human review and disposal.
+  Responsibilities:
+    - lay out affordances in columns by place; draw wires_to edges as SVG lines (solid=control, dashed=data)
+    - highlight the focused affordance's outgoing + incoming edges; show a detail strip for the focused node
+    - keyboard nav (↑↓ within place column, ←→ between place columns)
+    - gestures: c comment (primary), m flag, q question wiring, x strike, e escalate; nothing edits the graph
+    - POST { dispositions, comments, flagged, struck, questioned, escalated } to /submit
+  Payload: { docText:"", head:{ title, frontier, places:[] }, batch:[ { id, place, kind:'ui'|'code', name, control, description, wires_to:[{ to, flow:'control'|'data' }] } ] }
+  Injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>breadboard-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --flag:#6ee7a8; --question:#f0616a; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34;
+    --line-ctrl:#4a7fa5; --line-data:#9b6abf; --linehi:#e2b341;
+    --kind-ui:#4a9e7a; --kind-code:#7a6abf; --strike:#c96f6f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:10px 16px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 3px; font-size:14px; } header .frontier { color:var(--dim); font-size:12px; }
+  .canvas { flex:1; overflow:auto; position:relative; }
+  svg.edges { position:absolute; top:0; left:0; pointer-events:none; }
+  .colhead { position:absolute; color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.08em; font-weight:700; padding-bottom:4px; border-bottom:1px solid var(--edge); }
+  .node { position:absolute; border:1px solid var(--edge); border-radius:6px; background:var(--panel); padding:5px 8px; overflow:hidden; cursor:default; }
+  .node .nm { font-weight:600; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+  .node .ctrl { color:var(--dim); font-size:10px; margin-top:1px; }
+  .node .kind-badge { display:inline-block; font-size:9px; font-weight:700; padding:0 4px; border-radius:3px; margin-right:4px; text-transform:uppercase; letter-spacing:.06em; }
+  .node .kind-badge.ui { background:var(--kind-ui); color:#0f1116; }
+  .node .kind-badge.code { background:var(--kind-code); color:#e6e9ef; }
+  .node.focus { border-color:var(--focus); box-shadow:0 0 0 2px var(--focus); z-index:5; }
+  .node.flag { border-color:var(--flag); }
+  .node.question { border-color:var(--question); }
+  .node.struck { opacity:.38; }
+  .node.struck .nm { text-decoration:line-through; text-decoration-color:var(--strike); }
+  .node.escalate { border-color:var(--esc); }
+  .node .marks { position:absolute; top:3px; right:5px; font-size:10px; }
+  .detail { border-top:1px solid var(--edge); background:#0f1116; padding:8px 16px; max-height:160px; overflow-y:auto; }
+  .detail .dn { font-weight:700; color:var(--ink); }
+  .detail .dt { color:var(--dim); }
+  .detail .dd { color:var(--dim); margin:3px 0; }
+  .detail .wires { margin-top:4px; }
+  .detail .wire { display:inline-block; background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 6px; margin:2px 4px 0 0; font-size:11px; }
+  .detail .wire.ctrl-flow { border-color:var(--line-ctrl); }
+  .detail .wire.data-flow { border-color:var(--line-data); border-style:dashed; }
+  .detail .wire.incoming { opacity:.75; }
+  .detail .note { color:var(--custom); margin-top:3px; }
+  .detail .st-flag { color:var(--flag); }
+  .detail .st-q { color:var(--question); }
+  .detail .st-strike { color:var(--strike); }
+  .detail .st-esc { color:var(--esc); }
+  footer { padding:7px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+  footer .legend-sep { color:var(--edge); margin:0 4px; }
+  .wire-legend { display:inline-flex; align-items:center; gap:10px; }
+  .wire-legend span { display:inline-flex; align-items:center; gap:4px; }
+  .wire-legend svg { display:inline-block; vertical-align:middle; }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="canvas" id="canvas"><svg class="edges" id="edges"></svg></div>
+<div class="detail" id="detail"></div>
+<footer>
+  <div>
+    <kbd>↑↓</kbd> node · <kbd>←→</kbd> place · <kbd>c</kbd> comment · <kbd>m</kbd> flag · <kbd>q</kbd> question wiring · <kbd>x</kbd> strike · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit
+    <span class="legend-sep">|</span>
+    <span class="wire-legend">
+      <span><svg width="20" height="8"><line x1="0" y1="4" x2="20" y2="4" stroke="var(--line-ctrl)" stroke-width="1.5"/></svg> control</span>
+      <span><svg width="20" height="8"><line x1="0" y1="4" x2="20" y2="4" stroke="var(--line-data)" stroke-width="1.5" stroke-dasharray="3,2"/></svg> data</span>
+    </span>
+  </div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const nodes = PAYLOAD.batch || [];   // {id,place,kind,name,control,description,wires_to:[{to,flow}]}
+const places = head.places || [...new Set(nodes.map(n => n.place))];
+const idIndex = {}; nodes.forEach((n, i) => idIndex[n.id] = i);
+const state = nodes.map(() => ({ flag:false, question:false, comment:null, strike:false, escalate:false }));
+let focus = 0;
+
+// Build place -> column index
+const placeCol = {}; places.forEach((p, i) => placeCol[p] = i);
+
+// Layout constants — wider boxes to hold kind badge + name
+const COLW = 270, ROWH = 60, PADX = 24, PADY = 38, BOXW = 228, BOXH = 46;
+
+// Assign rows per-place column
+const rowByPlace = {};
+const pos = nodes.map(n => {
+  const c = placeCol[n.place] ?? 0;
+  const r = (rowByPlace[n.place] = (rowByPlace[n.place] ?? 0));
+  rowByPlace[n.place]++;
+  return { x: PADX + c * COLW, y: PADY + r * ROWH };
+});
+const maxRows = Math.max(1, ...Object.values(rowByPlace));
+const W = PADX + places.length * COLW;
+const H = PADY + maxRows * ROWH + 20;
+
+function center(i) { return { x: pos[i].x + BOXW / 2, y: pos[i].y + BOXH / 2 }; }
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+document.getElementById('title').textContent = head.title || 'breadboard — places & affordances';
+document.getElementById('frontier').textContent = head.frontier || '';
+
+// Build incoming-wire index for highlighting
+function buildIncoming() {
+  const inc = nodes.map(() => []);
+  nodes.forEach((n, i) => {
+    (n.wires_to || []).forEach(w => {
+      const j = idIndex[w.to];
+      if (j != null) inc[j].push({ from: i, flow: w.flow });
+    });
+  });
+  return inc;
+}
+
+function render() {
+  const incoming = buildIncoming();
+  const canvas = document.getElementById('canvas');
+  // Remove old nodes + colheads (keep svg)
+  [...canvas.querySelectorAll('.node,.colhead')].forEach(el => el.remove());
+
+  // SVG edges
+  const svg = document.getElementById('edges');
+  svg.setAttribute('width', W); svg.setAttribute('height', H);
+
+  // Compute which edges to highlight: focused node's outgoing + incoming
+  const focusOutTargets = new Set((nodes[focus].wires_to || []).map(w => idIndex[w.to]).filter(j => j != null));
+  const focusInSources = new Set(incoming[focus].map(w => w.from));
+
+  let lines = '';
+  nodes.forEach((n, i) => {
+    const a = center(i);
+    (n.wires_to || []).forEach(w => {
+      const j = idIndex[w.to]; if (j == null) return;
+      const b = center(j);
+      const hot = (i === focus || j === focus || focusOutTargets.has(j) && i === focus || focusInSources.has(i) && j === focus);
+      const isHot = (i === focus) || (j === focus);
+      const isCtrl = w.flow === 'control';
+      const color = isHot ? 'var(--linehi)' : (isCtrl ? 'var(--line-ctrl)' : 'var(--line-data)');
+      const width = isHot ? 2 : 1;
+      const dash = (!isHot && !isCtrl) ? ' stroke-dasharray="4,3"' : '';
+      const opacity = isHot ? '' : ' opacity="0.55"';
+      // Draw a slight curve using a quadratic bezier for readability
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 - 18;
+      lines += '<path d="M'+a.x+','+a.y+' Q'+mx+','+my+' '+b.x+','+b.y+'" fill="none" stroke="'+color+'" stroke-width="'+width+'"'+dash+opacity+'/>';
+    });
+  });
+  svg.innerHTML = lines;
+
+  // Column headers
+  places.forEach((p, c) => {
+    const el = document.createElement('div'); el.className = 'colhead';
+    el.style.left = (PADX + c * COLW) + 'px';
+    el.style.top = '8px';
+    el.style.width = BOXW + 'px';
+    el.textContent = p;
+    canvas.appendChild(el);
+  });
+
+  // Nodes
+  nodes.forEach((n, i) => {
+    const s = state[i];
+    const cls = ['node',
+      i === focus ? 'focus' : '',
+      s.flag ? 'flag' : '',
+      s.question ? 'question' : '',
+      s.strike ? 'struck' : '',
+      s.escalate ? 'escalate' : ''
+    ].filter(Boolean).join(' ');
+    const el = document.createElement('div');
+    el.className = cls;
+    el.style.left = pos[i].x + 'px'; el.style.top = pos[i].y + 'px';
+    el.style.width = BOXW + 'px'; el.style.height = BOXH + 'px';
+    const marks = (s.flag ? '✓' : '') + (s.question ? '?' : '') + (s.comment ? '✎' : '') + (s.strike ? '✗' : '') + (s.escalate ? '▸' : '');
+    const kindCls = n.kind === 'ui' ? 'ui' : 'code';
+    el.innerHTML = '<div class="nm"><span class="kind-badge '+kindCls+'">' + esc(n.kind) + '</span>' + esc(n.name) + '</div>'
+      + '<div class="ctrl">' + esc(n.control || '') + '</div>'
+      + (marks ? '<span class="marks">' + marks + '</span>' : '');
+    canvas.appendChild(el);
+  });
+
+  // Detail strip
+  const n = nodes[focus], s = state[focus];
+  const inc = buildIncoming()[focus];
+  const outWires = (n.wires_to || []).map(w => {
+    const j = idIndex[w.to];
+    const tname = j != null ? esc(nodes[j].name) : esc(w.to) + ' <span style="color:var(--question)">(missing)</span>';
+    const cls = w.flow === 'control' ? 'ctrl-flow' : 'data-flow';
+    return '<span class="wire ' + cls + '">→ ' + tname + ' <span style="color:var(--dim)">(' + esc(w.flow) + ')</span></span>';
+  });
+  const inWires = inc.map(w => {
+    const src = nodes[w.from];
+    const cls = w.flow === 'control' ? 'ctrl-flow incoming' : 'data-flow incoming';
+    return '<span class="wire ' + cls + '">← ' + esc(src.name) + ' <span style="color:var(--dim)">(' + esc(w.flow) + ')</span></span>';
+  });
+
+  document.getElementById('detail').innerHTML =
+    '<span class="dn">' + esc(n.name) + '</span> <span class="dt">' + esc(n.id) + '</span>'
+    + ' · <span class="dt">' + esc(n.place) + '</span>'
+    + '<div class="dd">' + esc(n.description || '(no description)') + '</div>'
+    + '<div class="wires">'
+    + (outWires.length ? outWires.join('') : '<span class="dt">no outgoing wires</span>')
+    + (inWires.length ? ' ' + inWires.join('') : '')
+    + '</div>'
+    + (s.comment ? '<div class="note">✎ ' + esc(s.comment) + '</div>' : '')
+    + (s.flag ? '<div class="st-flag">✓ flagged</div>' : '')
+    + (s.question ? '<div class="st-q">? wiring questioned</div>' : '')
+    + (s.strike ? '<div class="st-strike">✗ struck</div>' : '')
+    + (s.escalate ? '<div class="st-esc">▸ escalated</div>' : '');
+
+  // Footer counts
+  const commented = state.filter(s => s.comment).length;
+  const flagged = state.filter(s => s.flag).length;
+  const struck = state.filter(s => s.strike).length;
+  const escalated = state.filter(s => s.escalate).length;
+  document.getElementById('count').innerHTML =
+    '<b>' + commented + '</b> commented · <b>' + flagged + '</b> flagged · <b>' + struck + '</b> struck · <b>' + escalated + '</b> escalated · ' + nodes.length + ' affordances';
+
+  // Keep focused node visible
+  const fnode = canvas.querySelector('.node.focus'); if (fnode) fnode.scrollIntoView({ block:'nearest', inline:'nearest' });
+}
+
+// Column-aware navigation: ↑↓ within a place column, ←→ between place columns
+function nodesInPlace(c) { return nodes.map((n, i) => placeCol[n.place] === c ? i : -1).filter(i => i >= 0); }
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  const curCol = placeCol[nodes[focus].place] ?? 0;
+
+  if (k === 'ArrowDown' || k === 'ArrowUp') {
+    const col = nodesInPlace(curCol); const at = col.indexOf(focus);
+    const next = k === 'ArrowDown' ? Math.min(col.length - 1, at + 1) : Math.max(0, at - 1);
+    focus = col[next]; render(); e.preventDefault(); return;
+  }
+  if (k === 'ArrowRight' || k === 'ArrowLeft') {
+    const nc = k === 'ArrowRight' ? Math.min(places.length - 1, curCol + 1) : Math.max(0, curCol - 1);
+    const col = nodesInPlace(nc);
+    if (col.length) {
+      const myRow = nodesInPlace(curCol).indexOf(focus);
+      focus = col[Math.min(col.length - 1, Math.max(0, myRow))];
+    }
+    render(); e.preventDefault(); return;
+  }
+  if (k === 'Enter') { submit(); e.preventDefault(); return; }
+
+  const s = state[focus];
+  if (k === 'm') { s.flag = !s.flag; render(); return; }
+  if (k === 'q') { s.question = !s.question; render(); return; }
+  if (k === 'x') { s.strike = !s.strike; render(); return; }
+  if (k === 'e') { s.escalate = !s.escalate; render(); return; }
+  if (k === 'c') {
+    const t = window.prompt('Comment on ' + nodes[focus].name + ':', s.comment || '');
+    if (t != null) { s.comment = t.trim() || null; render(); }
+    return;
+  }
+});
+
+function submit() {
+  const dispositions = nodes.map((n, i) => ({
+    id: n.id,
+    comment: state[i].comment || null,
+    flag: state[i].flag,
+    question: state[i].question,
+    strike: state[i].strike,
+    escalate: state[i].escalate
+  }));
+  const comments = nodes.filter((_, i) => state[i].comment).map((n, i) => ({ id: n.id, comment: state[i].comment }));
+  const flagged = nodes.filter((_, i) => state[i].flag).map(n => n.id);
+  const struck = nodes.filter((_, i) => state[i].strike).map(n => n.id);
+  const questioned = nodes.filter((_, i) => state[i].question).map(n => n.id);
+  const escalated = nodes.filter((_, i) => state[i].escalate).map(n => n.id);
+  fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ dispositions, comments, flagged, struck, questioned, escalated }) })
+    .then(() => { document.body.innerHTML = '<div style="padding:40px;font:16px ui-monospace">Submitted — you can close this tab.</div>'; });
+}
+
+render();
+</script>
+</body>
+</html>

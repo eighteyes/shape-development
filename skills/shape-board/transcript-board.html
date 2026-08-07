@@ -1,0 +1,96 @@
+<!--
+  transcript-board.html
+  Transcript data-board — display a conversation/transcript; the human marks, notes, or escalates turns.
+  Responsibilities:
+    - render turns (role + text) as a chat-like list, role-colored, keyboard-navigable
+    - gesture: space/m mark a turn (extract), c note, e escalate; nothing edits the transcript
+    - POST { dispositions:[{i, role, marked, note, escalate}], marked:[turns], escalated }
+  Review-and-extract disposition (not creation). Payload injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>transcript-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --mark:#6ee7a8; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34;
+    --user:#8ab4ff; --assistant:#6ee7a8; --system:#8a92a3; --tool:#e2b341; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; } header .frontier { color:var(--dim); }
+  .thread { flex:1; overflow-y:auto; padding:16px 20px; }
+  .turn { border-left:3px solid var(--edge); padding:6px 12px; margin:0 0 8px; border-radius:0 6px 6px 0; background:var(--panel); }
+  .turn.focus { box-shadow:0 0 0 1px var(--focus); }
+  .turn.marked { border-left-color:var(--mark); }
+  .turn .role { font-size:11px; text-transform:uppercase; letter-spacing:.06em; margin-bottom:2px; }
+  .turn.user .role { color:var(--user); } .turn.assistant .role { color:var(--assistant); }
+  .turn.system .role { color:var(--system); } .turn.tool .role { color:var(--tool); }
+  .turn .text { white-space:pre-wrap; word-break:break-word; }
+  .turn .disp { margin-top:4px; font-size:11px; min-height:1em; }
+  .turn .disp .m { color:var(--mark); font-weight:700; } .turn .disp .n { color:var(--custom); } .turn .disp .x { color:var(--esc); }
+  footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="thread" id="thread"></div>
+<footer>
+  <div><kbd>↑↓</kbd> move · <kbd>space</kbd>/<kbd>m</kbd> mark (extract) · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const turns = PAYLOAD.batch || [];               // each: { role, text }
+const state = turns.map(() => ({ marked:false, note:null, escalate:false }));
+let focus = 0;
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+document.getElementById('title').textContent = head.title || 'transcript — mark the turns worth keeping';
+document.getElementById('frontier').textContent = head.frontier || '';
+
+const ROLES = { user:'user', assistant:'assistant', system:'system', tool:'tool' };
+function render(){
+  const root = document.getElementById('thread'); root.innerHTML = '';
+  turns.forEach((t, i) => {
+    const s = state[i]; const role = ROLES[t.role] ? t.role : 'system';
+    const el = document.createElement('div');
+    el.className = 'turn '+role + (i===focus?' focus':'') + (s.marked?' marked':'');
+    let d = '';
+    if (s.marked) d += '<span class="m">✓ marked</span> ';
+    if (s.note) d += '<span class="n">✎ '+esc(s.note)+'</span> ';
+    if (s.escalate) d += '<span class="x">▸ escalate</span>';
+    el.innerHTML = '<div class="role">'+esc(t.role||'?')+'</div><div class="text">'+esc(t.text||'')+'</div>'
+      + (d?'<div class="disp">'+d+'</div>':'');
+    root.appendChild(el);
+  });
+  const m = state.filter(s=>s.marked).length;
+  document.getElementById('count').innerHTML = '<b>'+m+'</b> marked · '+turns.length+' turns';
+  const f = root.children[focus]; if (f) f.scrollIntoView({ block:'nearest' });
+}
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (k==='ArrowDown'){ focus=Math.min(turns.length-1,focus+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ focus=Math.max(0,focus-1); render(); e.preventDefault(); return; }
+  if (k==='Enter'){ submit(); e.preventDefault(); return; }
+  const s = state[focus];
+  if (k===' ' || k==='m'){ s.marked=!s.marked; render(); e.preventDefault(); return; }
+  if (k==='e'){ s.escalate=!s.escalate; render(); return; }
+  if (k==='c'){ const t=window.prompt('Note on this turn:', s.note||''); if(t!=null){ s.note=t.trim()||null; render(); } return; }
+});
+
+function submit(){
+  const dispositions = turns.map((t,i)=>({ i, role:t.role, marked:state[i].marked, note:state[i].note||null, escalate:state[i].escalate }));
+  const marked = turns.map((t,i)=> state[i].marked ? { i, role:t.role, text:t.text } : null).filter(Boolean);
+  const escalated = turns.map((t,i)=> state[i].escalate ? i : null).filter(x=>x!=null);
+  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dispositions,marked,escalated})})
+    .then(()=>{document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';});
+}
+render();
+</script>
+</body>
+</html>

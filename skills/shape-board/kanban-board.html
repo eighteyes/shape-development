@@ -1,0 +1,295 @@
+<!--
+  kanban-board.html
+  Keyboard-driven kanban triage board — assign items to ordered lanes by number key.
+  Responsibilities:
+    - render a card list (left tray, focusable) + N lane columns (right) built from head.lanes
+    - gesture: 1-N assign focused card to lane N, 0 return to Inbox, n note, a assign owner, e escalate, x mark/unmark delete, d mark/unmark done, j/k or arrows move, space detail overlay, Enter submit
+    - show card count per lane
+    - POST { dispositions:[{id, lane, note, escalate}], by_lane, escalated, deleted:[ids], done:[ids], assigned:{id:name,...} }
+  Payload injected at the sentinel below. Lane "Inbox" = unassigned (lane index 0).
+  Delete mark (x): per-card boolean; delete-marked cards get strikethrough + ␡ badge; ids emitted in deleted[] on submit.
+  Done mark (d): per-card boolean; done-marked cards get green ✓ badge + green tint; ids emitted in done[] on submit.
+  Assign (a): per-card string|null; assigned cards show →name badge; id→name map emitted in assigned{} on submit.
+  Precedence: delete > done > lane disposition (including Drop).
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>kanban-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --place:#6ee7a8; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34;
+    --inbox:#4a5060; --del:#e05555; --done:#3fb950; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; }
+  header .frontier { color:var(--dim); }
+  .main { flex:1; display:grid; overflow:hidden; }
+  .tray { overflow-y:auto; padding:14px; border-right:1px solid var(--edge); background:var(--panel); }
+  .tray h4 { margin:0 0 8px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  .item { padding:5px 8px; border-radius:5px; margin:2px 0; cursor:default; }
+  .item.focus { box-shadow:inset 0 0 0 1px var(--focus); background:#2a3038; }
+  .item .badge { font-weight:700; margin-right:6px; }
+  .item .badge.placed { color:var(--place); }
+  .item .badge.inbox { color:var(--dim); }
+  .item .note { color:var(--custom); font-size:11px; }
+  .item .esc-mark { color:var(--esc); }
+  .item .del-mark { color:var(--del); font-weight:700; margin-left:4px; }
+  .item.deleted .badge, .item.deleted { text-decoration:line-through; color:var(--del); }
+  .card.deleted { text-decoration:line-through; color:var(--del); }
+  .item .done-mark { color:var(--done); font-weight:700; margin-left:4px; }
+  .item.done-marked { background:#1a2820; }
+  .item.done-marked .badge { color:var(--done); }
+  .card.done-marked { background:#1a2820; color:var(--done); }
+  .card .done-mark { color:var(--done); font-weight:700; margin-left:4px; }
+  .item .meta { color:var(--dim); font-size:11px; margin-left:4px; }
+  .lanes { display:flex; overflow:hidden; }
+  .lane { flex:1; border-left:1px solid var(--edge); padding:10px 8px; overflow-y:auto; display:flex; flex-direction:column; }
+  .lane:first-child { border-left:none; }
+  .lane-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; }
+  .lane-name { font-size:10px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  .lane-key { font-size:12px; color:var(--focus); font-weight:700; }
+  .lane-count { font-size:11px; color:var(--dim); background:var(--chip); border-radius:10px; padding:0 6px; }
+  .card { padding:4px 7px; margin:2px 0; background:#232833; border-radius:4px; font-size:12px; line-height:1.4; }
+  .card.focus { box-shadow:inset 0 0 0 1px var(--focus); }
+  .card .card-note { color:var(--custom); font-size:11px; display:block; }
+  .card .card-meta { color:var(--dim); font-size:10px; }
+  footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+  /* added-new card accent */
+  :root { --add:#b388ff; }
+  .item.added-new { background:#1e1a2e; }
+  .item.added-new .badge { color:var(--add); }
+  .card.added-new { background:#1e1a2e; border-left:2px solid var(--add); }
+  .add-badge { color:var(--add); font-weight:700; margin-right:4px; }
+  /* detail overlay */
+  #overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,.72); z-index:100; align-items:center; justify-content:center; }
+  #overlay.open { display:flex; }
+  #overlay-box { background:var(--panel); border:1px solid var(--edge); border-radius:8px; width:min(680px,90vw); max-height:80vh; display:flex; flex-direction:column; overflow:hidden; }
+  #overlay-title { padding:14px 18px 10px; font-size:13px; font-weight:700; color:var(--focus); border-bottom:1px solid var(--edge); }
+  #overlay-body { padding:14px 18px; overflow-y:auto; font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--ink); white-space:pre-wrap; }
+  #overlay-hint { padding:8px 18px; border-top:1px solid var(--edge); font-size:11px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="main" id="main">
+  <div class="tray"><h4 id="tray-label">items</h4><div id="items"></div></div>
+  <div class="lanes" id="lanes"></div>
+</div>
+<div id="overlay"><div id="overlay-box"><div id="overlay-title"></div><div id="overlay-body"></div><div id="overlay-hint">space / esc — close</div></div></div>
+<footer>
+  <div id="keys-hint"></div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const items = PAYLOAD.batch || [];
+
+// lanes from head; Inbox is always lane 0 (unassigned)
+const LANES = Array.isArray(head.lanes) && head.lanes.length ? head.lanes : ['Now','Next','Later','Someday','Drop'];
+// key 1..N maps to lanes[0..N-1]; key 0 = Inbox
+const N = LANES.length;
+
+// state: lane index (1..N) or 0 for Inbox; delete bool for x-mark; done bool for d-mark; assign string|null for a-gesture
+const state = items.map(it => ({
+  lane: laneIndexFromName(it.current_lane),
+  note: it.note || null,
+  escalate: false,
+  delete: false,
+  done: false,
+  assign: null,
+  added: false
+}));
+let focus = 0;
+let overlayOpen = false;
+let addCounter = 0;
+
+function openOverlay(idx) {
+  const it = items[idx];
+  document.getElementById('overlay-title').textContent = it.label || '(no title)';
+  document.getElementById('overlay-body').textContent = it.detail && it.detail.trim() ? it.detail : '(no detail)';
+  document.getElementById('overlay').classList.add('open');
+  overlayOpen = true;
+}
+
+function closeOverlay() {
+  document.getElementById('overlay').classList.remove('open');
+  overlayOpen = false;
+}
+
+function laneIndexFromName(name) {
+  if (!name) return 0;
+  const idx = LANES.findIndex(l => l.toLowerCase() === String(name).toLowerCase());
+  return idx >= 0 ? idx + 1 : 0;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+}
+
+// set up layout grid: tray + lanes
+const main = document.getElementById('main');
+main.style.gridTemplateColumns = `minmax(220px,1fr) ${N}fr`;
+
+document.getElementById('title').textContent = head.title || 'Kanban Triage';
+document.getElementById('frontier').textContent = head.frontier || '';
+document.getElementById('tray-label').textContent = `items (↑↓/jk · 1-${N} lane · 0 inbox · n note · a assign · e escalate · x delete · d done · space detail · c/+ create)`;
+
+// build lane columns
+const lanesEl = document.getElementById('lanes');
+LANES.forEach((name, i) => {
+  const col = document.createElement('div');
+  col.className = 'lane';
+  col.id = 'lane-' + i;
+  col.innerHTML = `<div class="lane-header"><span class="lane-name">${esc(name)}</span><span class="lane-key">${i+1}</span><span class="lane-count" id="lc-${i}">0</span></div><div id="lane-cards-${i}"></div>`;
+  lanesEl.appendChild(col);
+});
+
+// build key hint
+const keyHint = `<kbd>↑↓</kbd>/<kbd>jk</kbd> focus · <kbd>1-${N}</kbd> assign lane · <kbd>0</kbd> inbox · <kbd>n</kbd> note · <kbd>a</kbd> assign · <kbd>e</kbd> escalate · <kbd>x</kbd> delete · <kbd>d</kbd> done · <kbd>space</kbd> detail · <kbd>c</kbd>/<kbd>+</kbd> create · <kbd>⏎</kbd> submit`;
+document.getElementById('keys-hint').innerHTML = keyHint;
+
+function render() {
+  // tray
+  const tray = document.getElementById('items');
+  tray.innerHTML = '';
+  items.forEach((it, i) => {
+    const s = state[i];
+    const laneName = s.lane === 0 ? 'Inbox' : LANES[s.lane - 1];
+    const badgeClass = s.lane === 0 ? 'inbox' : 'placed';
+    const badgeText = s.lane === 0 ? '·' : String(s.lane);
+    const metaParts = [];
+    if (it.project) metaParts.push(it.project);
+    if (it.due) metaParts.push('due:' + it.due);
+    if (it.priority) metaParts.push(it.priority);
+    const el = document.createElement('div');
+    el.className = 'item' + (i === focus ? ' focus' : '') + (s.delete ? ' deleted' : '') + (s.done && !s.delete ? ' done-marked' : '') + (s.added ? ' added-new' : '');
+    el.innerHTML =
+      `<span class="badge ${badgeClass}">${badgeText}</span>` +
+      (s.added ? `<span class="add-badge">+</span>` : '') +
+      esc(it.label) +
+      (s.delete ? ` <span class="del-mark">␡</span>` : '') +
+      (s.done && !s.delete ? ` <span class="done-mark">✓</span>` : '') +
+      (s.assign ? ` <span class="note">→${esc(s.assign)}</span>` : '') +
+      (s.note ? ` <span class="note">✎ ${esc(s.note)}</span>` : '') +
+      (s.escalate ? ` <span class="esc-mark">▸</span>` : '') +
+      (metaParts.length ? ` <span class="meta">${esc(metaParts.join(' · '))}</span>` : '');
+    tray.appendChild(el);
+  });
+
+  // lanes
+  LANES.forEach((name, li) => {
+    const cardsEl = document.getElementById('lane-cards-' + li);
+    cardsEl.innerHTML = '';
+    let cnt = 0;
+    items.forEach((it, i) => {
+      if (state[i].lane !== li + 1) return;
+      cnt++;
+      const s = state[i];
+      const card = document.createElement('div');
+      card.className = 'card' + (i === focus ? ' focus' : '') + (s.delete ? ' deleted' : '') + (s.done && !s.delete ? ' done-marked' : '') + (s.added ? ' added-new' : '');
+      card.innerHTML = (s.added ? `<span class="add-badge">+</span>` : '') + esc(it.label) +
+        (s.delete ? ` <span class="del-mark">␡</span>` : '') +
+        (s.done && !s.delete ? ` <span class="done-mark">✓</span>` : '') +
+        (s.assign ? `<span class="card-note">→${esc(s.assign)}</span>` : '') +
+        (s.note ? `<span class="card-note">✎ ${esc(s.note)}</span>` : '') +
+        (it.project || it.due ? `<span class="card-meta">${esc([it.project, it.due ? 'due:'+it.due : ''].filter(Boolean).join(' · '))}</span>` : '');
+      cardsEl.appendChild(card);
+    });
+    document.getElementById('lc-' + li).textContent = cnt;
+  });
+
+  const placed = state.filter(s => s.lane > 0).length;
+  const inboxCount = state.filter(s => s.lane === 0).length;
+  document.getElementById('count').innerHTML = `<b>${placed}</b>/${items.length} assigned · inbox: ${inboxCount}`;
+
+  const f = document.querySelector('.item.focus');
+  if (f) f.scrollIntoView({ block: 'nearest' });
+}
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  // overlay: space or Escape closes; all other keys swallowed while open
+  if (overlayOpen) {
+    if (k === ' ' || k === 'Escape') { closeOverlay(); e.preventDefault(); }
+    return;
+  }
+  if (k === 'ArrowDown' || k === 'j') { focus = Math.min(items.length - 1, focus + 1); render(); e.preventDefault(); return; }
+  if (k === 'ArrowUp' || k === 'k') { focus = Math.max(0, focus - 1); render(); e.preventDefault(); return; }
+  if (k === ' ') { openOverlay(focus); e.preventDefault(); return; }
+  if (k === 'Enter') { submit(); e.preventDefault(); return; }
+  if (k === '0') { state[focus].lane = 0; render(); return; }
+  const num = parseInt(k, 10);
+  if (num >= 1 && num <= N) { state[focus].lane = num; render(); return; }
+  if (k === 'e') { state[focus].escalate = !state[focus].escalate; render(); return; }
+  if (k === 'x') { state[focus].delete = !state[focus].delete; render(); return; }
+  if (k === 'd') { state[focus].done = !state[focus].done; render(); return; }
+  if (k === 'n') {
+    const cur = state[focus];
+    const t = window.prompt('Note on ' + items[focus].label + ':', cur.note || '');
+    if (t != null) { cur.note = t.trim() || null; render(); }
+    return;
+  }
+  if (k === 'a') {
+    const cur = state[focus];
+    const t = window.prompt('Reassign to (name):', cur.assign || '');
+    if (t != null) { cur.assign = t.trim() || null; render(); }
+    return;
+  }
+  if (k === '+' || k === '=' || k === 'c') {
+    const text = window.prompt('New task:');
+    if (text && text.trim()) {
+      const newId = 'new' + addCounter++;
+      items.push({ id: newId, label: text.trim(), detail: '(added from board)', __added: true });
+      state.push({ lane: 0, note: null, escalate: false, delete: false, done: false, assign: null, added: true });
+      focus = items.length - 1;
+      render();
+    }
+    return;
+  }
+});
+
+function submit() {
+  const dispositions = items.map((it, i) => ({
+    id: it.id,
+    label: it.label,
+    lane: state[i].lane === 0 ? 'Inbox' : LANES[state[i].lane - 1],
+    lane_index: state[i].lane,
+    note: state[i].note || null,
+    escalate: state[i].escalate
+  }));
+  const by_lane = { Inbox: [] };
+  LANES.forEach(l => { by_lane[l] = []; });
+  items.forEach((it, i) => {
+    const laneName = state[i].lane === 0 ? 'Inbox' : LANES[state[i].lane - 1];
+    by_lane[laneName].push(it.id || it.label);
+  });
+  const escalated = items.filter((_, i) => state[i].escalate).map(it => it.id || it.label);
+  const deleted = items.filter((_, i) => state[i].delete).map(it => it.id || it.label);
+  const done = items.filter((_, i) => state[i].done && !state[i].delete).map(it => it.id || it.label);
+  const assigned = {};
+  items.forEach((it, i) => {
+    if (state[i].assign && !state[i].delete && !state[i].done) {
+      assigned[it.id || it.label] = state[i].assign;
+    }
+  });
+  const added = items
+    .map((it, i) => state[i].added ? { id: it.id, text: it.label } : null)
+    .filter(Boolean);
+  fetch('/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dispositions, by_lane, escalated, deleted, done, assigned, added })
+  }).then(() => {
+    document.body.innerHTML = '<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';
+  });
+}
+
+render();
+</script>
+</body>
+</html>

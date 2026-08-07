@@ -1,0 +1,114 @@
+<!--
+  venn-board.html
+  Venn data-board (2 sets) — assign each item to a region: A-only, B-only, both (A∩B), or neither.
+  Responsibilities:
+    - render an item tray (left, focusable) + two overlapping circles with region buckets (right)
+    - gesture: a=A-only, b=B-only, i=both, n=neither, 0=unassigned, c note, e escalate
+    - POST { dispositions:[{label, region, note}], by_region, escalated }
+  Set-membership is the disposition. Payload injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>venn-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --a:#6ea8e7; --b:#e78f6e; --both:#a48fe7; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; } header .frontier { color:var(--dim); }
+  .main { flex:1; display:grid; grid-template-columns:minmax(200px,1fr) 2fr; overflow:hidden; }
+  .tray { overflow-y:auto; padding:14px; border-right:1px solid var(--edge); background:var(--panel); }
+  .tray h4 { margin:0 0 8px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  .item { padding:5px 8px; border-radius:5px; margin:2px 0; }
+  .item.focus { box-shadow:inset 0 0 0 1px var(--focus); background:#2a3038; }
+  .item .badge { font-weight:700; margin-right:6px; }
+  .item .note { color:var(--custom); font-size:11px; }
+  .viz { position:relative; overflow:auto; padding:16px; }
+  .circle { position:absolute; top:60px; width:300px; height:300px; border-radius:50%; border:2px solid; opacity:.9; }
+  .circA { left:70px; border-color:var(--a); }
+  .circB { left:250px; border-color:var(--b); }
+  .setname { position:absolute; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
+  .region { position:absolute; width:150px; max-height:260px; overflow-y:auto; }
+  .region .r { padding:2px 6px; margin:2px 0; background:#232833; border-radius:4px; font-size:11px; }
+  .region .r.focus { box-shadow:inset 0 0 0 1px var(--focus); }
+  .rA { left:40px; top:110px; } .rB { left:400px; top:110px; } .rBoth { left:225px; top:110px; width:120px; } .rNeither { left:40px; top:400px; width:520px; }
+  .rNeither .r { display:inline-block; margin-right:6px; }
+  footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="main">
+  <div class="tray"><h4>items (↑↓ focus)</h4><div id="items"></div></div>
+  <div class="viz" id="viz"></div>
+</div>
+<footer>
+  <div><kbd>↑↓</kbd> focus · <kbd>a</kbd> A-only · <kbd>b</kbd> B-only · <kbd>i</kbd> both · <kbd>n</kbd> neither · <kbd>0</kbd> clear · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const sets = head.sets || { a:'A', b:'B' };
+const items = PAYLOAD.batch || [];               // each: { label, note? }
+const state = items.map(() => ({ region:null, note:null, escalate:false }));  // region: 'a'|'b'|'ab'|'neither'|null
+let focus = 0;
+const REGIONS = { a:sets.a, b:sets.b, ab:sets.a+' ∩ '+sets.b, neither:'neither' };
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+document.getElementById('title').textContent = head.title || 'Venn — assign each item to a region';
+document.getElementById('frontier').textContent = head.frontier || '';
+
+function regionBadge(r){ return r==='a'?'A':r==='b'?'B':r==='ab'?'A∩B':r==='neither'?'∅':'·'; }
+
+function render(){
+  const tray = document.getElementById('items'); tray.innerHTML = '';
+  items.forEach((it,i)=>{
+    const s=state[i]; const el=document.createElement('div'); el.className='item'+(i===focus?' focus':'');
+    el.innerHTML = '<span class="badge" style="color:var(--'+({a:'a',b:'b',ab:'both'}[s.region]||'dim')+')">'+regionBadge(s.region)+'</span>'
+      + esc(it.label) + (s.note?' <span class="note">✎ '+esc(s.note)+'</span>':'') + (s.escalate?' <span style="color:var(--esc)">▸</span>':'');
+    tray.appendChild(el);
+  });
+  const bucket = r => items.map((it,i)=> state[i].region===r ? '<div class="r'+(i===focus?' focus':'')+'">'+esc(it.label)+'</div>':'').join('');
+  document.getElementById('viz').innerHTML =
+      '<div class="circle circA"></div><div class="circle circB"></div>'
+    + '<div class="setname" style="left:110px;top:40px;color:var(--a)">'+esc(sets.a)+'</div>'
+    + '<div class="setname" style="left:430px;top:40px;color:var(--b)">'+esc(sets.b)+'</div>'
+    + '<div class="region rA">'+bucket('a')+'</div>'
+    + '<div class="region rBoth">'+bucket('ab')+'</div>'
+    + '<div class="region rB">'+bucket('b')+'</div>'
+    + '<div class="region rNeither">'+bucket('neither')+'</div>';
+  const done = state.filter(s=>s.region).length;
+  document.getElementById('count').innerHTML = '<b>'+done+'</b> / '+items.length+' assigned';
+  const f=document.querySelector('.item.focus'); if(f) f.scrollIntoView({block:'nearest'});
+}
+
+document.addEventListener('keydown', (e) => {
+  const k=e.key;
+  if (k==='ArrowDown'){ focus=Math.min(items.length-1,focus+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ focus=Math.max(0,focus-1); render(); e.preventDefault(); return; }
+  if (k==='Enter'){ submit(); e.preventDefault(); return; }
+  if (k==='a'){ state[focus].region='a'; render(); return; }
+  if (k==='b'){ state[focus].region='b'; render(); return; }
+  if (k==='i'){ state[focus].region='ab'; render(); return; }
+  if (k==='n'){ state[focus].region='neither'; render(); return; }
+  if (k==='0'){ state[focus].region=null; render(); return; }
+  if (k==='e'){ state[focus].escalate=!state[focus].escalate; render(); return; }
+  if (k==='c'){ const t=window.prompt('Note on '+items[focus].label+':', state[focus].note||''); if(t!=null){ state[focus].note=t.trim()||null; render(); } return; }
+});
+
+function submit(){
+  const dispositions = items.map((it,i)=>({ label:it.label, region:state[i].region, region_label:state[i].region?REGIONS[state[i].region]:null, note:state[i].note||null, escalate:state[i].escalate }));
+  const by_region = {}; Object.keys(REGIONS).forEach(r=> by_region[REGIONS[r]] = items.filter((_,i)=>state[i].region===r).map(it=>it.label));
+  const escalated = items.filter((_,i)=>state[i].escalate).map(it=>it.label);
+  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dispositions,by_region,escalated})})
+    .then(()=>{document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';});
+}
+render();
+</script>
+</body>
+</html>

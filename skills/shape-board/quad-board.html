@@ -1,0 +1,110 @@
+<!--
+  quad-board.html
+  2x2 quadrant data-board — place items into four quadrants across two axes, by keyboard.
+  Responsibilities:
+    - render a flat item list (left, focusable) + a 2x2 grid (right) showing placements
+    - gesture: 1-4 assign focused item to a quadrant, 0 unplace, c note, e escalate
+    - POST { dispositions:[{label, quadrant, note}], by_quadrant, escalated }
+  Positioning is the disposition (a new gesture). Payload injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>quad-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --place:#6ee7a8; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; } header .frontier { color:var(--dim); }
+  .main { flex:1; display:grid; grid-template-columns:minmax(200px,1fr) 2fr; gap:0; overflow:hidden; }
+  .tray { overflow-y:auto; padding:14px; border-right:1px solid var(--edge); background:var(--panel); }
+  .tray h4 { margin:0 0 8px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  .item { padding:5px 8px; border-radius:5px; margin:2px 0; }
+  .item.focus { box-shadow:inset 0 0 0 1px var(--focus); background:#2a3038; }
+  .item .badge { color:var(--place); font-weight:700; margin-right:6px; }
+  .item .note { color:var(--custom); font-size:11px; }
+  .grid { position:relative; display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; }
+  .quad { border:1px solid var(--edge); padding:22px 12px 10px; overflow-y:auto; position:relative; }
+  .quad .qlabel { position:absolute; top:5px; left:8px; font-size:10px; color:var(--dim); text-transform:uppercase; letter-spacing:.05em; }
+  .quad .qnum { position:absolute; top:5px; right:8px; font-size:12px; color:var(--focus); font-weight:700; }
+  .quad .placed { padding:3px 7px; margin:2px 0; background:#232833; border-radius:4px; font-size:12px; }
+  .quad .placed.focus { box-shadow:inset 0 0 0 1px var(--focus); }
+  .axislabel { position:absolute; color:var(--dim); font-size:10px; text-transform:uppercase; letter-spacing:.08em; }
+  footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="main">
+  <div class="tray"><h4>items (↑↓ focus · 1-4 place)</h4><div id="items"></div></div>
+  <div class="grid" id="grid"></div>
+</div>
+<footer>
+  <div><kbd>↑↓</kbd> focus item · <kbd>1-4</kbd> place in quadrant · <kbd>0</kbd> unplace · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const axes = head.axes || { x:'x', y:'y' };
+// quadrant index: 1=top-left 2=top-right 3=bottom-left 4=bottom-right
+const QLABEL = head.quadrants || ['high '+axes.y+' / low '+axes.x, 'high '+axes.y+' / high '+axes.x,
+                                  'low '+axes.y+' / low '+axes.x, 'low '+axes.y+' / high '+axes.x];
+const items = PAYLOAD.batch || [];                 // each: { label, note? }
+const state = items.map(() => ({ quad:0, note:null, escalate:false }));   // quad 0 = unplaced
+let focus = 0;
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+document.getElementById('title').textContent = head.title || '2x2 — place the items';
+document.getElementById('frontier').textContent = head.frontier || '';
+
+function render(){
+  // left tray: all items, badge shows placement
+  const tray = document.getElementById('items'); tray.innerHTML = '';
+  items.forEach((it, i) => {
+    const s = state[i];
+    const el = document.createElement('div');
+    el.className = 'item' + (i===focus?' focus':'');
+    el.innerHTML = (s.quad?'<span class="badge">'+s.quad+'</span>':'<span class="badge" style="color:var(--dim)">·</span>')
+      + esc(it.label) + (s.note?' <span class="note">✎ '+esc(s.note)+'</span>':'') + (s.escalate?' <span style="color:var(--esc)">▸</span>':'');
+    tray.appendChild(el);
+  });
+  // right grid: 4 quadrants
+  const grid = document.getElementById('grid'); grid.innerHTML = '';
+  for (let q=1; q<=4; q++){
+    const cell = document.createElement('div'); cell.className='quad';
+    let h = '<span class="qlabel">'+esc(QLABEL[q-1])+'</span><span class="qnum">'+q+'</span>';
+    items.forEach((it,i)=>{ if(state[i].quad===q) h += '<div class="placed'+(i===focus?' focus':'')+'">'+esc(it.label)+'</div>'; });
+    cell.innerHTML = h; grid.appendChild(cell);
+  }
+  const placed = state.filter(s=>s.quad).length;
+  document.getElementById('count').innerHTML = '<b>'+placed+'</b> / '+items.length+' placed';
+  const f = document.querySelector('.item.focus'); if (f) f.scrollIntoView({block:'nearest'});
+}
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (k==='ArrowDown'){ focus=Math.min(items.length-1,focus+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ focus=Math.max(0,focus-1); render(); e.preventDefault(); return; }
+  if (k==='Enter'){ submit(); e.preventDefault(); return; }
+  if (k>='1' && k<='4'){ state[focus].quad=Number(k); render(); return; }
+  if (k==='0'){ state[focus].quad=0; render(); return; }
+  if (k==='e'){ state[focus].escalate=!state[focus].escalate; render(); return; }
+  if (k==='c'){ const t=window.prompt('Note on '+items[focus].label+':', state[focus].note||''); if(t!=null){ state[focus].note=t.trim()||null; render(); } return; }
+});
+
+function submit(){
+  const dispositions = items.map((it,i)=>({ label:it.label, quadrant:state[i].quad, quadrant_label:state[i].quad?QLABEL[state[i].quad-1]:null, note:state[i].note||null, escalate:state[i].escalate }));
+  const by_quadrant = {}; for(let q=1;q<=4;q++) by_quadrant[QLABEL[q-1]] = items.filter((_,i)=>state[i].quad===q).map(it=>it.label);
+  const escalated = items.filter((_,i)=>state[i].escalate).map(it=>it.label);
+  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dispositions,by_quadrant,escalated})})
+    .then(()=>{document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';});
+}
+render();
+</script>
+</body>
+</html>

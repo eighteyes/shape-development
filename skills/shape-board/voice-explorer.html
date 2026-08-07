@@ -1,0 +1,1139 @@
+<div id="app">
+  <div id="left">
+    <div class="phead">
+      <h1 id="title">Explorer</h1>
+      <div id="frontier" class="dim"></div>
+    </div>
+    <div id="dims"></div>
+    <div id="gates"></div>
+  </div>
+
+  <div id="right">
+    <div class="phead">
+      <div id="dimhead"></div>
+      <div id="counts" class="dim"></div>
+    </div>
+    <div id="list"></div>
+    <div id="plotwrap"><svg id="plot"></svg></div>
+  </div>
+</div>
+
+<div id="hud"><span id="hudtext">ready</span></div>
+<div id="keys"></div>
+
+<style>
+  :root {
+    --bg: #0e0f11; --fg: #d6d3cd; --dim: #6b6862; --line: #24262a;
+    --accent: #e8b44a; --keep: #7fb069; --cut: #8a4a4a; --star: #c98ee0;
+    /* One hue per dimension group, so the rail reads as three families at a
+       glance instead of one undifferentiated list. Muted enough that the focus
+       accent still wins. */
+    --g-judgement: #c98ee0; --g-voice: #6fb2d2; --g-delivery: #d19a62;
+    --g-recording: #8a8f98;
+    --tag-f: #d98cae; --tag-m: #7aa7d9; --tag-ok: #7fb069; --tag-no: #9c5b5b;
+    --tag-warn: #c9a227;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 13px/1.45 ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  #app { display: grid; grid-template-columns: 300px 1fr; height: 100vh; }
+  /* scroll-padding-top keeps scrollIntoView from parking a row underneath the
+     sticky header. Without it the focused row lands at the container's true top,
+     which the header covers, so keyboard navigation silently hides the item it
+     just selected. The value is a fallback; the real header height is measured
+     and written back at render time. */
+  #left { border-right: 1px solid var(--line); overflow-y: auto;
+          scroll-padding-top: 64px; padding-bottom: 76px; }
+  #right { overflow-y: auto; position: relative; scroll-padding-top: 64px; }
+  .phead {
+    position: sticky; top: 0; background: var(--bg); z-index: 2;
+    padding: 12px 14px 8px; border-bottom: 1px solid var(--line);
+  }
+  h1 { font-size: 13px; margin: 0 0 2px; font-weight: 600; letter-spacing: .04em; }
+  .dim { color: var(--dim); font-size: 11px; }
+
+  .d { padding: 7px 14px; border-left: 2px solid transparent; }
+  .d.on { border-left-color: var(--accent); background: #17181b; }
+  .d.ax { background: #141518; }
+  .d .dl { display: flex; justify-content: space-between; gap: 8px; }
+  .d .nm { color: var(--fg); }
+  .d.on .nm { color: var(--accent); }
+  .d .grp { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
+  .d .grp.judgement { color: var(--g-judgement); }
+  .d .grp.voice     { color: var(--g-voice); }
+  .d .grp.delivery  { color: var(--g-delivery); }
+  .d .grp.recording { color: var(--g-recording); }
+  .d.judgement { border-left-color: color-mix(in srgb, var(--g-judgement) 45%, transparent); }
+  .d.voice     { border-left-color: color-mix(in srgb, var(--g-voice) 45%, transparent); }
+  .d.delivery  { border-left-color: color-mix(in srgb, var(--g-delivery) 45%, transparent); }
+  .d.recording { border-left-color: color-mix(in srgb, var(--g-recording) 45%, transparent); }
+  .d.on { border-left-color: var(--accent) !important; }
+  .d .poles { color: var(--dim); font-size: 10px; margin-top: 1px; }
+  .d .desc { color: var(--dim); font-size: 10.5px; margin-top: 4px; display: none; }
+  .d.on .desc { display: block; }
+  .d .filt { color: var(--keep); font-size: 10px; margin-top: 2px; }
+  .d .axmark { color: var(--star); font-size: 10px; }
+
+  .gsec { padding: 10px 14px; border-top: 1px solid var(--line); margin-top: 6px; }
+  .gsec b { font-weight: 600; }
+  .g { color: var(--dim); font-size: 11px; padding: 2px 0; }
+  .g.on { color: var(--keep); }
+
+  #dimhead b { color: var(--accent); font-weight: 600; }
+  #dimhead .pole { color: var(--dim); font-size: 11px; }
+  .v {
+    align-items: start;
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) 130px 84px 52px minmax(0, 128px);
+    gap: 10px; align-items: center;
+    padding: 5px 14px; border-left: 2px solid transparent;
+    border-bottom: 1px solid #17181a;
+  }
+  .v.on { border-left-color: var(--accent); background: #17181b; }
+  .v .rank { color: var(--dim); font-size: 10px; text-align: right; }
+  .v .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .v.on .nm { color: var(--accent); }
+  .v .val { text-align: right; font-variant-numeric: tabular-nums; }
+  .v .meta { color: var(--dim); font-size: 10px; text-align: right;
+             overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .v .rating { text-align: right; font-variant-numeric: tabular-nums;
+               font-size: 11px; }
+  .v.kept .nm { color: var(--keep); }
+  .v.cutd { opacity: .3; }
+  .v.cutd .nm { text-decoration: line-through; }
+  .v.star .nm::after { content: " ★"; color: var(--star); }
+  .v .note { color: var(--dim); font-size: 10px; font-style: italic; }
+  /* A compact stat line under each name. The point of the board is judging a
+     voice, and a name alone carries nothing — these are the few numbers that
+     describe how it will sound before you press play. */
+  .v .sub { display: block; color: var(--dim); font-size: 9.5px;
+            margin-top: 1px; white-space: nowrap; overflow: hidden;
+            text-overflow: ellipsis; }
+  .v .sub b { font-weight: 600; color: #8a8f98; }
+  .v .rec { color: var(--tag-ok); }
+  /* contender cards */
+  .c { display: grid; grid-template-columns: 30px 1fr 110px 34px;
+       gap: 12px; align-items: center; padding: 14px;
+       border-bottom: 1px solid var(--line); }
+  .c .ck { text-align: center; color: var(--dim); border: 1px solid var(--line);
+           border-radius: 3px; padding: 3px 0; font-size: 11px; }
+  .c .cn { font-size: 15px; color: var(--fg); }
+  .c .cr { text-align: right; font-variant-numeric: tabular-nums;
+           color: var(--g-voice); font-size: 15px; }
+  .c .cr .sub { display: block; color: var(--dim); font-size: 9.5px; }
+  .c .cw { text-align: center; color: var(--accent); font-weight: 600;
+           border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+           border-radius: 3px; padding: 4px 0; }
+  .c.tiesel { background: color-mix(in srgb, var(--star) 12%, transparent); }
+  .c .cw.on { background: var(--star); color: #14151a; border-color: var(--star); }
+  .tiebanner { color: #14151a; background: var(--star); padding: 1px 8px;
+               border-radius: 3px; font-weight: 700; letter-spacing: .06em; }
+  body.tie #keys { background: color-mix(in srgb, var(--star) 18%, #17181b); }
+  .b-vlo { color: #7aa7d9; } .b-lo { color: #6f8fa8; }
+  .b-mid { color: #6b6862; }
+  .b-hi  { color: #d19a62; } .b-vhi { color: #e0a05a; font-weight: 600; }
+
+  .bar { position: relative; height: 9px; background: #191a1d; }
+  .bar u { position: absolute; top: -2px; bottom: -2px; width: 3px;
+           background: var(--accent); }
+  .bar u.rated { width: 4px; }
+  .bar s { position: absolute; top: 0; bottom: 0; width: 1px; background: #33363b; }
+
+  .flag { color: var(--cut); }
+  .fry { color: var(--tag-warn); }
+  .t-F { color: var(--tag-f); } .t-M { color: var(--tag-m); }
+  .t-ok { color: var(--tag-ok); } .t-no { color: var(--tag-no); }
+  .t-var { color: var(--tag-warn); }
+  .v .bar { background: #191a1d; }
+  .v.on .bar { background: #1e2024; }
+  .unrated { color: #3f4247; }
+
+  /* scatter */
+  #plotwrap { display: none; padding: 8px 14px 70px; }
+  body.scatter #list { display: none; }
+  body.scatter #plotwrap { display: block; }
+  #plot { width: 100%; display: block; }
+  #plot .pt { fill: #55585e; }
+  #plot .pt.kept { fill: var(--keep); }
+  #plot .pt.cutd { fill: #2a2c30; }
+  #plot .pt.star { fill: var(--star); }
+  #plot .pt.on { fill: var(--accent); }
+  #plot .halo { fill: none; stroke: var(--accent); stroke-width: 1; }
+  #plot .axis { stroke: #2b2e33; stroke-width: 1; }
+  #plot .grid { stroke: #1b1d20; stroke-width: 1; }
+  #plot text { fill: var(--dim); font: 10px ui-monospace, Menlo, monospace; }
+  #plot text.axlabel { fill: var(--fg); font-size: 11px; }
+  #plot text.lab { fill: var(--accent); font-size: 10.5px; }
+  #plot text.faint { fill: #4c4f55; font-size: 9.5px; }
+
+  #hud {
+    position: fixed; left: 0; bottom: 22px; padding: 3px 10px;
+    background: #17181b; border-top: 1px solid var(--line);
+    color: var(--dim); font-size: 11px; max-width: 70vw;
+    overflow: hidden; white-space: nowrap;
+  }
+  #hud.err { color: #d67; }
+  #keys {
+    position: fixed; left: 0; right: 0; bottom: 0; padding: 4px 14px;
+    background: #17181b; border-top: 1px solid var(--line);
+    color: var(--dim); font-size: 10.5px;
+  }
+  #keys b { color: var(--fg); font-weight: 600; }
+  /* The fixed key bar and HUD sit over the bottom of the pane, so the last rows
+     need clearance or they can never be brought into view. */
+  #list { padding-bottom: 76px; }
+  @media (max-width: 1100px) {
+    .v { grid-template-columns: 26px minmax(0, 1fr) 84px 52px; }
+    .v .bar, .v .meta { display: none; }
+  }
+</style>
+
+<script>
+(function () {
+  const P = (/*__SHAPE_BOARD_PAYLOAD__*/ null) || {};
+  const HEAD = P.head || {};
+  const DIMS = (HEAD.dimensions || []).slice();
+  /* Score joins the dimensions so it can be sorted, thresholded and plotted on
+     an axis like any measurement — "my rating against pitch" is the comparison
+     the whole board exists to support. */
+  DIMS.unshift({ key: "score", label: "Rating (ELO)", group: "judgement", dp: 0,
+                 desc: "Earned by duels, or set here. [ ] nudge 25 · " +
+                       "shift+1-5 set 1300/1400/1500/1600/1700 · \\ clear. " +
+                       "1500 is the unjudged default, so a 1500 with no " +
+                       "comparisons means nobody has decided yet.",
+                 low: "weak", high: "strong", preferHigh: true });
+  if ((P.batch || []).some(b => typeof b.predicted_rating === "number")) {
+    DIMS.splice(1, 0, { key: "predicted_rating", label: "Predicted rating",
+      group: "judgement", dp: 0, preferHigh: true,
+      desc: "What the model expects from the acoustics alone. A big gap " +
+            "against your real rating is where the model is wrong — or where " +
+            "you are.",
+      low: "model expects weak", high: "model expects strong" });
+  }
+
+  /* Dispositions may arrive pre-set. The server caches the template at boot, so
+     any edit to this board costs a restart; carrying prior marks back in through
+     the payload is what stops a restart discarding the human's work. */
+  const ALL = (P.batch || []).map((b, i) => ({
+    i, label: b.label, audio: b.audio || [],
+    tags: b.tags || [], gateFail: b.gateFail || [],
+    values: Object.assign({}, b.values || {},
+      typeof b.predicted_rating === "number"
+        ? { predicted_rating: b.predicted_rating } : {}),
+    kept: !!b.kept, cut: !!b.cut, star: !!b.promoted,
+    note: b.note || "", escalate: !!b.escalate,
+    score: (typeof b.rating === "number") ? b.rating : null,
+    scoreSource: b.ratingSource || null,
+    comparisons: b.comparisons || 0,
+    wins: b.wins || 0, losses: b.losses || 0
+  }));
+
+  /* Sequential ramp for score, dark→light because the surface is dark: a low
+     score should recede without vanishing. Every step clears 3:1 against the
+     surface, so an unpopular voice is still a visible mark rather than a hole.
+     Absence of a score is NOT ramp step zero — unrated renders as a hollow ring,
+     because "not yet judged" and "judged badly" are different facts. */
+  const SCORE_RAMP = ["#256abf", "#3987e5", "#5598e7", "#86b6ef", "#cde2fb"];
+  /* ELO is the canonical scale. The ramp spans the band real ratings occupy
+     rather than ELO's unbounded range, so the colours separate the field instead
+     of compressing everyone into one step. */
+  const SCORE_MIN = 1300, SCORE_MAX = 1700;
+  const ELO_BASE = 1500, ELO_NUDGE = 25;
+  function scoreColor(sc) {
+    if (typeof sc !== "number") return null;
+    const t = (sc - SCORE_MIN) / (SCORE_MAX - SCORE_MIN);
+    return SCORE_RAMP[Math.max(0, Math.min(SCORE_RAMP.length - 1,
+      Math.round(t * (SCORE_RAMP.length - 1))))];
+  }
+
+  let di = 0;                 // active dimension (list sort / scatter X)
+  let dj = Math.min(1, DIMS.length - 1);   // scatter Y dimension
+  let focusLabel = ALL.length ? ALL[0].label : null;
+  let desc = true;
+  let gatesOn = true;         // hide items failing recording gates
+  let fryOn = true;           // hide the named preference sub-population
+  let scatter = false;
+  let compete = false;          // in-page head-to-head ranking
+  let roster = [], bout = [];   // contenders for the run, and the current round
+  let tieMode = false;          // co-winner selection, committed on a second ↑
+  let tieSel = new Set();
+  let clipCursor = [];          // per-contender clip position for the current round
+  const PER_ROUND = 5, K_FACTOR = 32;
+  const thresholds = {};      // key -> {min?, max?}
+  let audio = null;
+  let dirty = 0;
+  const undo = [];
+
+  const FRY_KEY = "creak_frac", FRY_MAX = 0.25;
+
+  function hud(msg, isErr) {
+    document.getElementById("hud").className = isErr ? "err" : "";
+    document.getElementById("hudtext").textContent = msg;
+  }
+  const dimX = () => DIMS[di] || {};
+  const dimY = () => DIMS[dj] || {};
+
+  /* Ranges come from the WHOLE batch, never the filtered view, so a mark's
+     position is stable while filters are toggled. A position that moved under
+     filtering would carry no information. */
+  const ranges = {};
+  function computeRanges() {
+  DIMS.forEach(d => {
+    const vals = ALL.map(v => valOf(v, d.key)).filter(x => typeof x === "number");
+    vals.sort((a, b) => a - b);
+    if (vals.length) ranges[d.key] = {
+      lo: vals[Math.floor(vals.length * 0.02)],
+      hi: vals[Math.floor(vals.length * 0.98)],
+      med: vals[Math.floor(vals.length * 0.5)],
+      min: vals[0], max: vals[vals.length - 1]
+    };
+  });
+  /* The score axis is fixed to its declared scale, not to the values present.
+     A range that grew as scores were entered would move every mark already
+     placed, so the axis is the scale itself. */
+  ranges["score"] = { lo: SCORE_MIN, hi: SCORE_MAX, med: ELO_BASE,
+                      min: SCORE_MIN, max: SCORE_MAX };
+  }
+  computeRanges();
+
+  function valOf(v, key) { return key === "score" ? v.score : v.values[key]; }
+  const fmtComp = v => v.comparisons ? `n=${v.comparisons}` : "unheard";
+
+  /* Where a voice sits RELATIVE to the pile, not its raw measurement.
+     "204 Hz" requires knowing the corpus to mean anything; "high pitch" is the
+     same fact already interpreted, and the eye can scan a column of it. The
+     bands are percentiles of this corpus, so the descriptions stay honest as
+     the pile changes rather than resting on absolute thresholds. */
+  const STAT_LINE = [
+    ["f0_median_hz", "pitch"], ["hnr_db", "clarity"], ["f0_std_st", "animation"],
+    ["speech_rate_syl_s", "pace"], ["pause_frac", "pause"], ["creak_frac", "fry"],
+  ];
+  const BANDS = [[10, "very low", "b-vlo"], [30, "low", "b-lo"],
+                 [70, "mid", "b-mid"], [90, "high", "b-hi"],
+                 [101, "very high", "b-vhi"]];
+
+  /* Sorted values per dimension, kept once so a percentile is a lookup rather
+     than a sort per row. */
+  const sortedVals = {};
+  STAT_LINE.forEach(([k]) => {
+    sortedVals[k] = ALL.map(v => v.values[k])
+      .filter(x => typeof x === "number" && isFinite(x))
+      .sort((a, b) => a - b);
+  });
+  function pctOf(k, x) {
+    const arr = sortedVals[k];
+    if (!arr || !arr.length) return null;
+    let lo = 0, hi = arr.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < x) lo = m + 1; else hi = m; }
+    return (lo / arr.length) * 100;
+  }
+  function statLine(v) {
+    const bits = [];
+    for (const [k, name] of STAT_LINE) {
+      const x = v.values[k];
+      if (typeof x !== "number" || !isFinite(x)) continue;
+      const p = pctOf(k, x);
+      if (p == null) continue;
+      const band = BANDS.find(b => p < b[0]) || BANDS[BANDS.length - 1];
+      // Only the ends are worth the ink; a column of "mid" everywhere would
+      // crowd out the values that actually distinguish a voice.
+      if (band[1] === "mid" && k !== "pause") continue;
+      bits.push(`<span class="${band[2]}">${band[1]} ${name}</span>`);
+    }
+    if (!bits.length) bits.push(`<span class="b-mid">unremarkable across the board</span>`);
+    if (v.comparisons) {
+      bits.push(`<span class="rec">${v.wins || 0}W-${v.losses || 0}L</span>`);
+    }
+    return bits.join(" · ");
+  }
+
+  function passes(v) {
+    if (gatesOn && v.gateFail.length) return false;
+    if (fryOn && (v.values[FRY_KEY] ?? 0) >= FRY_MAX) return false;
+    for (const k in thresholds) {
+      const t = thresholds[k], x = valOf(v, k);
+      if (typeof x !== "number") return false;
+      if (t.min != null && x < t.min) return false;
+      if (t.max != null && x > t.max) return false;
+    }
+    return true;
+  }
+
+  function visible() {
+    const out = ALL.filter(passes);
+    const k = dimX().key;
+    out.sort((a, b) => {
+      const x = valOf(a, k), y = valOf(b, k);
+      if (typeof x !== "number") return 1;
+      if (typeof y !== "number") return -1;
+      return desc ? y - x : x - y;
+    });
+    return out;
+  }
+
+  function cur() {
+    if (compete && bout.length) return bout[0];
+    const view = visible();
+    return view.find(v => v.label === focusLabel) || view[0] || null;
+  }
+  function setFocusIndex(n) {
+    const view = visible();
+    if (!view.length) return;
+    focusLabel = view[Math.max(0, Math.min(n, view.length - 1))].label;
+  }
+  function focusIndex() {
+    const view = visible();
+    const n = view.findIndex(v => v.label === focusLabel);
+    return n < 0 ? 0 : n;
+  }
+
+  const fmt = (v, dp) =>
+    (typeof v !== "number" || !isFinite(v)) ? "–" : v.toFixed(dp == null ? 2 : dp);
+
+  function filterSummary() {
+    const parts = [];
+    for (const k in thresholds) {
+      const d = DIMS.find(x => x.key === k) || { label: k, dp: 2 };
+      const t = thresholds[k];
+      if (t.min != null) parts.push(`${d.label} ≥ ${fmt(t.min, d.dp)}`);
+      if (t.max != null) parts.push(`${d.label} ≤ ${fmt(t.max, d.dp)}`);
+    }
+    return parts;
+  }
+
+  function renderDims() {
+    document.getElementById("dims").innerHTML = DIMS.map((d, i) => {
+      const t = thresholds[d.key];
+      const f = t ? [t.min != null ? `≥ ${fmt(t.min, d.dp)}` : "",
+                     t.max != null ? `≤ ${fmt(t.max, d.dp)}` : ""]
+                    .filter(Boolean).join("  ") : "";
+      const ax = scatter ? (i === di ? "x" : i === dj ? "y" : "") : "";
+      return `<div class="d ${d.group} ${i === di ? "on" : ""} ${ax ? "ax" : ""}">
+        <div class="dl"><span class="nm">${d.label}${
+          ax ? ` <span class="axmark">${ax}-axis</span>` : ""}</span>
+          <span class="grp ${d.group}">${d.group}</span></div>
+        <div class="poles">${d.low} → ${d.high}</div>
+        ${f ? `<div class="filt">${f}</div>` : ""}
+        <div class="desc">${d.desc || ""}</div>
+      </div>`;
+    }).join("");
+
+    const nGate = ALL.filter(v => v.gateFail.length).length;
+    const nFry = ALL.filter(v => (v.values[FRY_KEY] ?? 0) >= FRY_MAX).length;
+    const fs = filterSummary();
+    document.getElementById("gates").innerHTML = `
+      <div class="gsec">
+        <b>Filters</b>
+        <div class="g ${gatesOn ? "on" : ""}">[G] hide poor recordings — ${nGate} fail</div>
+        <div class="g ${fryOn ? "on" : ""}">[F] hide heavy vocal fry — ${nFry} fry</div>
+        ${fs.length
+          ? fs.map(s => `<div class="g on">${s}</div>`).join("") +
+            `<div class="g">[0] clear this dimension · [-] clear all</div>`
+          : `<div class="g">&lt; &gt; cut at cursor · = type a threshold</div>`}
+      </div>`;
+  }
+
+  function renderList() {
+    const d = dimX(), r = ranges[d.key] || { lo: 0, hi: 1, med: .5 };
+    const view = visible();
+    const fi = focusIndex();
+
+    document.getElementById("dimhead").innerHTML =
+      `<b>${d.label}</b> <span class="pole">${desc ? d.high + " first" : d.low + " first"}</span>`;
+    const span = (r.hi - r.lo) || 1;
+    const pct = x => Math.max(0, Math.min(100, ((x - r.lo) / span) * 100));
+
+    document.getElementById("list").innerHTML = view.map((v, n) => {
+      const val = valOf(v, d.key);
+      const sc = scoreColor(v.score);
+      const fry = (v.values[FRY_KEY] ?? 0) >= FRY_MAX;
+      const cls = [n === fi ? "on" : "", v.kept ? "kept" : "",
+                   v.cut ? "cutd" : "", v.star ? "star" : ""].join(" ");
+      const TAGC = { F: "t-F", M: "t-M", TF: "t-F", TM: "t-M", NB: "t-F",
+                     approved: "t-ok", rejected: "t-no", varies: "t-var",
+                     "fmt?": "t-var" };
+      const meta = [
+        v.gateFail.length ? `<span class="flag">noisy</span>` : "",
+        fry ? `<span class="fry">fry</span>` : "",
+        ...v.tags.map(t => `<span class="${TAGC[t] || ""}">${t}</span>`)
+      ].filter(Boolean).join(" ");
+      return `<div class="v ${cls}">
+        <span class="rank">${n + 1}</span>
+        <span class="nm">${v.label}${v.note ? ` <span class="note">· ${v.note}</span>` : ""}
+          <span class="sub">${statLine(v)}</span></span>
+        <span class="bar"><s style="left:${pct(r.med)}%"></s>${
+          typeof val === "number" ? `<u style="left:${pct(val)}%"></u>` : ""}</span>
+        <span class="val">${fmt(val, d.dp)}</span>
+        <span class="rating">${
+          v.score == null ? `<span class="unrated">·</span>`
+            : `<b style="color:${sc}">${v.score.toFixed(0)}</b>`}</span>
+        <span class="meta">${meta}</span>
+      </div>`;
+    }).join("");
+    syncScrollPadding();
+    const on = document.querySelector(".v.on");
+    if (on) on.scrollIntoView({ block: "nearest" });
+  }
+
+  /* Scatter positions are computed once per render and reused by the spatial
+     navigation, so the keyboard moves through exactly the geometry on screen
+     rather than through a recomputed approximation of it. */
+  let pts = [];
+
+  function renderPlot() {
+    const dx = dimX(), dy = dimY();
+    const rx = ranges[dx.key], ry = ranges[dy.key];
+    const svg = document.getElementById("plot");
+    const W = Math.max(520, document.getElementById("right").clientWidth - 40);
+    const H = Math.max(360, window.innerHeight - 190);
+    const M = { l: 62, r: 18, t: 14, b: 46 };
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("height", H);
+
+    const view = visible();
+    if (!rx || !ry) {
+      svg.innerHTML = `<text x="20" y="30">no numeric range for this pair</text>`;
+      pts = []; return;
+    }
+    const sx = v => M.l + ((v - rx.lo) / ((rx.hi - rx.lo) || 1)) * (W - M.l - M.r);
+    const sy = v => H - M.b - ((v - ry.lo) / ((ry.hi - ry.lo) || 1)) * (H - M.t - M.b);
+
+    pts = view
+      .filter(v => typeof valOf(v, dx.key) === "number" &&
+                   typeof valOf(v, dy.key) === "number")
+      .map(v => ({
+        v,
+        x: Math.max(M.l, Math.min(W - M.r, sx(valOf(v, dx.key)))),
+        y: Math.max(M.t, Math.min(H - M.b, sy(valOf(v, dy.key))))
+      }));
+
+    const focus = pts.find(p => p.v.label === focusLabel);
+    const grid = [];
+    for (let i = 0; i <= 4; i++) {
+      const gx = M.l + (i / 4) * (W - M.l - M.r);
+      const gy = M.t + (i / 4) * (H - M.t - M.b);
+      grid.push(`<line class="grid" x1="${gx}" y1="${M.t}" x2="${gx}" y2="${H - M.b}"/>`);
+      grid.push(`<line class="grid" x1="${M.l}" y1="${gy}" x2="${W - M.r}" y2="${gy}"/>`);
+    }
+
+    /* Colour carries the score; focus keeps the one reserved accent so it can
+       never be confused with a rating. Unrated is a hollow ring — absence of a
+       judgement reads as absence, not as a low one. */
+    const marks = pts.map(p => {
+      const isFocus = p === focus;
+      const r = isFocus ? 4.5 : (p.v.star ? 3.4 : 2.6);
+      const col = scoreColor(p.v.score);
+      let style;
+      if (isFocus) style = `fill:var(--accent)`;
+      else if (p.v.cut) style = `fill:#25272b`;
+      else if (col) style = `fill:${col}`;
+      else style = `fill:none;stroke:#4c4f55;stroke-width:1`;
+      const ring = p.v.star && !isFocus
+        ? `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${r + 2.2}" ` +
+          `fill="none" stroke="var(--star)" stroke-width="1"/>` : "";
+      return `<circle class="pt" cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" ` +
+        `r="${r}" style="${style}"/>` + ring;
+    }).join("");
+
+    /* A sequential encoding needs its scale shown; the ramp is labelled at both
+       ends and carries its own unrated swatch. */
+    const lw = 13, lx = W - M.r - lw * SCORE_RAMP.length - 74, ly = M.t + 4;
+    const legend = `<g>
+      <text x="${lx - 6}" y="${ly + 9}" text-anchor="end">score</text>
+      ${SCORE_RAMP.map((c, i) =>
+        `<rect x="${lx + i * lw}" y="${ly}" width="${lw - 2}" height="9" fill="${c}"/>`
+      ).join("")}
+      <text x="${lx}" y="${ly + 21}">${SCORE_MIN}</text>
+      <text x="${lx + lw * SCORE_RAMP.length - 2}" y="${ly + 21}" text-anchor="end">${SCORE_MAX}</text>
+      <circle cx="${lx + lw * SCORE_RAMP.length + 12}" cy="${ly + 4.5}" r="3"
+              fill="none" stroke="#4c4f55" stroke-width="1"/>
+      <text x="${lx + lw * SCORE_RAMP.length + 20}" y="${ly + 9}">unrated</text>
+    </g>`;
+
+    /* Direct labelling, never a legend: the focused mark plus the four corner
+       extremes are named on the plot itself. */
+    const named = [];
+    if (focus) {
+      named.push(`<circle class="halo" cx="${focus.x}" cy="${focus.y}" r="9"/>`);
+      const anchor = focus.x > W - 160 ? "end" : "start";
+      const off = anchor === "end" ? -12 : 12;
+      named.push(`<text class="lab" x="${focus.x + off}" y="${focus.y - 10}" ` +
+        `text-anchor="${anchor}">${focus.v.label}</text>`);
+      named.push(`<text class="lab" x="${focus.x + off}" y="${focus.y + 2}" ` +
+        `text-anchor="${anchor}">${fmt(valOf(focus.v, dx.key), dx.dp)}, ` +
+        `${fmt(valOf(focus.v, dy.key), dy.dp)}` +
+        `${focus.v.score != null ? ` · ${focus.v.score.toFixed(0)} ${fmtComp(focus.v)}`
+                                  : " · unrated"}</text>`);
+    }
+    const corners = [
+      ["maxx", p => p.x - p.y * 0.2], ["minx", p => -p.x - p.y * 0.2],
+      ["maxy", p => -p.y], ["miny", p => p.y]
+    ];
+    const seen = new Set(focus ? [focus.v.label] : []);
+    corners.forEach(([, score]) => {
+      let best = null, bv = -Infinity;
+      pts.forEach(p => { const s = score(p); if (s > bv) { bv = s; best = p; } });
+      if (best && !seen.has(best.v.label)) {
+        seen.add(best.v.label);
+        const anchor = best.x > W - 160 ? "end" : "start";
+        named.push(`<text class="faint" x="${best.x + (anchor === "end" ? -8 : 8)}" ` +
+          `y="${best.y - 6}" text-anchor="${anchor}">${best.v.label}</text>`);
+      }
+    });
+
+    const axes = `
+      <line class="axis" x1="${M.l}" y1="${H - M.b}" x2="${W - M.r}" y2="${H - M.b}"/>
+      <line class="axis" x1="${M.l}" y1="${M.t}" x2="${M.l}" y2="${H - M.b}"/>
+      <text class="axlabel" x="${M.l}" y="${H - 20}">${dx.label} →</text>
+      <text x="${M.l}" y="${H - 8}">${dx.low}</text>
+      <text x="${W - M.r}" y="${H - 8}" text-anchor="end">${dx.high}</text>
+      <text class="axlabel" transform="translate(14,${H - M.b}) rotate(-90)">${dy.label} →</text>
+      <text transform="translate(28,${H - M.b}) rotate(-90)">${dy.low}</text>
+      <text transform="translate(28,${M.t}) rotate(-90)" text-anchor="end">${dy.high}</text>`;
+
+    svg.innerHTML = grid.join("") + axes + marks + legend + named.join("");
+    document.getElementById("dimhead").innerHTML =
+      `<b>${dx.label}</b> <span class="pole">×</span> <b>${dy.label}</b>` +
+      ` <span class="pole">— , . change x · ; ' change y</span>`;
+  }
+
+  /* Nearest point within a 90-degree cone of the direction. Falls back to the
+     nearest point on the correct side, so a sparse region still steps rather
+     than trapping the cursor. */
+  function step(dxDir, dyDir) {
+    const from = pts.find(p => p.v.label === focusLabel) || pts[0];
+    if (!from) return;
+    let best = null, bestScore = Infinity, fallback = null, fbScore = Infinity;
+    for (const p of pts) {
+      if (p === from) continue;
+      const ax = p.x - from.x, ay = p.y - from.y;
+      const along = ax * dxDir + ay * dyDir;
+      if (along <= 0) continue;
+      const across = Math.abs(ax * dyDir + ay * dxDir);
+      const dist = Math.hypot(ax, ay);
+      if (dist < fbScore) { fbScore = dist; fallback = p; }
+      if (across > along) continue;              // outside the 90-degree cone
+      const score = along + across * 2;
+      if (score < bestScore) { bestScore = score; best = p; }
+    }
+    const target = best || fallback;
+    if (target) { focusLabel = target.v.label; render(); }
+    else hud("no point that way", true);
+  }
+
+  function renderKeys() {
+    if (compete) {
+      document.getElementById("keys").innerHTML = tieMode
+        ? `<b>TIE MODE</b> — <b>6-0</b> toggle co-winners &nbsp;
+           <b>↑</b> COMMIT the tie &nbsp; <b>↓</b> cancel &nbsp; <b>1-5</b> play`
+        : `<b>1-5</b> play contender (repeat = next clip) &nbsp; <b>6-0</b> crown the best &nbsp;
+           <b>↑</b> tie mode &nbsp; <b>X</b> all weak &nbsp; <b>↓</b> skip &nbsp;
+           <b>U</b> undo &nbsp; <b>V</b>/<b>Esc</b> list &nbsp; <b>⏎</b> save`;
+      return;
+    }
+    document.getElementById("keys").innerHTML = scatter
+      ? `<b>↑↓←→</b> move between points &nbsp; <b>, .</b> x-axis &nbsp; <b>; '</b> y-axis &nbsp;
+         <b>1-5</b> play &nbsp; <b>space</b> stop &nbsp; <b>K</b> keep <b>X</b> cut <b>P</b> star &nbsp;
+         <b>&lt; &gt;</b> cut at cursor &nbsp; <b>=</b> type threshold &nbsp; <b>0</b>/<b>-</b> clear &nbsp;
+         <b>[ ]</b> ±25 elo &nbsp; <b>⇧1-5</b> 1300…1700 &nbsp; <b>\\</b> unrate &nbsp;
+         <b>R</b> RANK &nbsp; <b>pgup/pgdn</b> stride &nbsp; <b>V</b> list &nbsp; <b>U</b> undo &nbsp; <b>⏎</b> submit`
+      : `<b>←→</b> dimension &nbsp; <b>↑↓</b> voice &nbsp; <b>1-5</b> play &nbsp; <b>space</b> stop &nbsp;
+         <b>K</b> keep <b>X</b> cut <b>P</b> star &nbsp; <b>R</b> reverse &nbsp;
+         <b>&lt; &gt;</b> cut at cursor &nbsp; <b>=</b> type threshold &nbsp; <b>0</b>/<b>-</b> clear &nbsp;
+         <b>[ ]</b> ±25 elo &nbsp; <b>⇧1-5</b> 1300…1700 &nbsp; <b>\\</b> unrate &nbsp;
+         <b>R</b> RANK these &nbsp; <b>S</b> reverse &nbsp; <b>pgup/pgdn</b> page &nbsp;
+         <b>G</b> gates <b>F</b> fry &nbsp; <b>V</b> scatter &nbsp; <b>C</b> note &nbsp; <b>⏎</b> submit`;
+  }
+
+  function syncScrollPadding() {
+    document.querySelectorAll("#left, #right").forEach(pane => {
+      const head = pane.querySelector(".phead");
+      if (head) pane.style.scrollPaddingTop = (head.offsetHeight + 6) + "px";
+    });
+  }
+
+  function render() {
+    document.body.classList.toggle("scatter", scatter);
+    document.body.classList.toggle("tie", tieMode);
+    renderDims();
+    if (compete) renderCompete();
+    else if (scatter) renderPlot();
+    else renderList();
+    const view = visible();
+    document.getElementById("counts").textContent =
+      `${view.length} shown · ${ALL.length} total · ` +
+      `${ALL.filter(v => v.kept).length} kept · ${ALL.filter(v => v.cut).length} cut · ` +
+      `${ALL.filter(v => v.star).length} starred · ` +
+      `${ALL.filter(v => v.comparisons > 0).length} judged` +
+      (dirty ? ` · ${dirty} unsaved (⏎)` : "") +
+      (filterSummary().length ? ` · ${filterSummary().length} threshold filter(s)` : "");
+    document.getElementById("frontier").textContent =
+      HEAD.frontier || `${DIMS.length} dimensions`;
+    renderKeys();
+    syncScrollPadding();
+    const dn = document.querySelector(".d.on");
+    if (dn) dn.scrollIntoView({ block: "nearest" });
+  }
+
+  /* ---- competitive mode -------------------------------------------------
+     Ranking lives in the page rather than in a second board. Handing off to
+     another server meant a teardown, a new tab and a round trip just to compare
+     five clips; here the same rows the human already filtered become the
+     contenders, and the ratings they earn are the same numbers the list sorts
+     by. The list IS the leaderboard, so there is nothing further to open. */
+  const ratingOf = v => (typeof v.score === "number" ? v.score : 1500);
+
+  function nextBout() {
+    // The least-compared contenders first, so attention goes where the ranking
+    // is least settled; ties broken at random to avoid always pairing the same
+    // faces. Rating proximity then makes each round informative — a round
+    // between a clear best and four obvious losers teaches almost nothing.
+    const pool = roster.slice().sort((a, b) =>
+      (a.comparisons - b.comparisons) || (Math.random() - 0.5));
+    const seed = pool[0];
+    const rest = pool.slice(1)
+      .sort((a, b) => Math.abs(ratingOf(a) - ratingOf(seed))
+                    - Math.abs(ratingOf(b) - ratingOf(seed)))
+      .slice(0, Math.max(0, Math.min(PER_ROUND - 1, 3 * PER_ROUND)));
+    // Take a random slice of the nearest-rated band rather than the strict top,
+    // so repeated rounds do not keep staging the identical five.
+    const near = rest.slice(0, PER_ROUND * 2).sort(() => Math.random() - 0.5);
+    bout = [seed, ...near.slice(0, PER_ROUND - 1)];
+    tieSel.clear();
+    clipCursor = [];
+    return bout.length >= 2;
+  }
+
+  function applyElo(winner, losers, tie) {
+    const rw = ratingOf(winner);
+    losers.forEach(l => {
+      const rl = ratingOf(l);
+      const ew = 1 / (1 + Math.pow(10, (rl - rw) / 400));
+      const sw = tie ? 0.5 : 1;
+      winner.score = ratingOf(winner) + K_FACTOR * (sw - ew);
+      l.score = rl + K_FACTOR * ((1 - sw) - (1 - ew));
+      winner.comparisons++; l.comparisons++;
+      if (tie) { winner.ties = (winner.ties || 0) + 1; l.ties = (l.ties || 0) + 1; }
+      else { winner.wins = (winner.wins || 0) + 1; l.losses = (l.losses || 0) + 1; }
+      winner.scoreSource = "manual"; l.scoreSource = "manual";
+    });
+    dirty++;
+  }
+
+  function crown(i) {
+    const w = bout[i];
+    if (!w) return hud("no contender there", true);
+    /* In tie mode the same keys SELECT instead of committing. This is the one
+       place the board changes what a key means, so it announces the mode on
+       every press — a silent mode that swallows crowns is indistinguishable
+       from a broken board, which is how an earlier run submitted with no votes
+       at all. */
+    if (tieMode) {
+      if (tieSel.has(i)) tieSel.delete(i); else tieSel.add(i);
+      hud(`TIE MODE · ${tieSel.size} co-winner(s) selected · ↑ commits · ↓ cancels`);
+      return render();
+    }
+    snapshot();
+    applyElo(w, bout.filter(x => x !== w), false);
+    hud(`crowned ${w.label} → ${w.score.toFixed(0)}`);
+    nextBout(); render();
+  }
+
+  function commitTie() {
+    if (tieSel.size === 0) {
+      tieMode = false;
+      hud("tie mode off — nothing was selected, nothing committed");
+      return render();
+    }
+    const winners = [...tieSel].map(i => bout[i]).filter(Boolean);
+    const losers = bout.filter(v => !winners.includes(v));
+    snapshot();
+    // Each winner beats every non-winner, then the winners draw with each
+    // other. That is what "these were equally the best" actually asserts.
+    winners.forEach(w => applyElo(w, losers, false));
+    for (let a = 0; a < winners.length; a++) {
+      for (let b = a + 1; b < winners.length; b++) {
+        applyElo(winners[a], [winners[b]], true);
+      }
+    }
+    hud(`tied ${winners.map(w => w.label).join(" = ")} over ${losers.length}`);
+    tieMode = false; tieSel.clear();
+    nextBout(); render();
+  }
+
+  function renderCompete() {
+    const svg = document.getElementById("plot");
+    svg.innerHTML = "";
+    if (!bout.length && !nextBout()) {
+      document.getElementById("list").innerHTML =
+        `<div style="padding:20px">not enough contenders — widen the filters</div>`;
+      return;
+    }
+    document.getElementById("dimhead").innerHTML = tieMode
+      ? `<b class="tiebanner">TIE MODE</b> <span class="pole">` +
+        `6-0 toggles a co-winner · ${tieSel.size} selected · ` +
+        `↑ commits · ↓ cancels</span>`
+      : `<b style="color:var(--accent)">COMPETING</b> ` +
+        `<span class="pole">${roster.length} in the running · ` +
+        `${bout.length} this round · 6-0 crowns · ↑ for a tie</span>`;
+    document.getElementById("list").innerHTML = bout.map((v, i) => `
+      <div class="c ${tieSel.has(i) ? "tiesel" : ""}">
+        <div class="ck">${i + 1}</div>
+        <div class="cb">
+          <div class="cn">${v.label}${
+            v.audio.length > 1 ? ` <span class="sub">${v.audio.length} clips</span>` : ""}</div>
+          <div class="sub">${statLine(v)}</div>
+        </div>
+        <div class="cr">${ratingOf(v).toFixed(0)}
+          <span class="sub">${v.comparisons ? `${v.wins || 0}W-${v.losses || 0}L` : "unheard"}</span>
+        </div>
+        <div class="cw ${tieSel.has(i) ? "on" : ""}">${
+          i + 1 + PER_ROUND > 9 ? 0 : i + 1 + PER_ROUND}</div>
+      </div>`).join("");
+  }
+
+  function stop() { if (audio) { audio.pause(); audio = null; } }
+
+  /* LOW keys preview. Auditioning can never dispose. */
+  function play(n) {
+    const v = cur();
+    if (!v) return;
+    if (!v.audio.length) return hud("no samples for " + v.label, true);
+    const idx = Math.min(n, v.audio.length) - 1;
+    stop();
+    audio = new Audio(v.audio[idx]);
+    audio.play().then(
+      () => hud(`${n} → ${v.label} sample ${idx + 1}/${v.audio.length}`),
+      e => hud("audio failed: " + e.message, true));
+  }
+
+  /* In a bout the key selects the CONTENDER, not the sample: one voice per key.
+     Repeating the key steps to that contender's next clip and wraps, so every
+     sample stays reachable without stealing keys the crown row needs. */
+  function playContender(slot) {
+    const v = bout[slot];
+    if (!v) return;
+    if (!v.audio.length) return hud("no samples for " + v.label, true);
+    const at = clipCursor[slot];
+    const idx = at == null ? 0 : (at + 1) % v.audio.length;
+    clipCursor[slot] = idx;
+    stop();
+    audio = new Audio(v.audio[idx]);
+    audio.play().then(
+      () => hud(`${slot + 1} → ${v.label} clip ${idx + 1}/${v.audio.length}`
+                + (v.audio.length > 1 ? ` · ${slot + 1} again for the next` : "")),
+      e => hud("audio failed: " + e.message, true));
+  }
+
+  function snapshot() {
+    undo.push({
+      // Comparison counts are part of a rating, not decoration: undoing a crown
+      // that left the wins and n= behind would restore the number while keeping
+      // the evidence that produced it.
+      marks: ALL.map(v => ({ i: v.i, kept: v.kept, cut: v.cut, star: v.star,
+                             note: v.note, escalate: v.escalate,
+                             score: v.score, scoreSource: v.scoreSource,
+                             comparisons: v.comparisons, wins: v.wins,
+                             losses: v.losses, ties: v.ties })),
+      thresholds: JSON.parse(JSON.stringify(thresholds)),
+      bout: bout.slice(), tieMode, tieSel: new Set(tieSel),
+      clipCursor: clipCursor.slice(),
+      focusLabel
+    });
+    if (undo.length > 200) undo.shift();
+  }
+
+  /* Letters commit. One keypress disposes; undo makes it cheap. */
+  function mark(field) {
+    const v = cur();
+    if (!v) return;
+    snapshot();
+    if (field === "kept") { v.kept = !v.kept; if (v.kept) v.cut = false; }
+    if (field === "cut") { v.cut = !v.cut; if (v.cut) v.kept = false; }
+    if (field === "star") { v.star = !v.star; if (v.star) v.cut = false; }
+    dirty++;
+    hud(`${field} → ${v.label} ${v[field] ? "on" : "off"}`);
+    if (!scatter) {
+      const n = focusIndex();
+      render();
+      setFocusIndex(n + 1);
+    }
+    render();
+  }
+
+  /* The cursor IS the threshold handle: in the list the rows are already sorted
+     by this dimension, so pointing at a row and cutting there needs no typing
+     and no guess about where the boundary falls. */
+  function cutAt(side) {
+    const v = cur(), d = dimX();
+    if (!v) return;
+    const x = v.values[d.key];
+    if (typeof x !== "number") return hud(`${v.label} has no ${d.label}`, true);
+    snapshot();
+    const t = thresholds[d.key] || (thresholds[d.key] = {});
+    if (side === "min") { t.min = x; delete t.max; }
+    else { t.max = x; delete t.min; }
+    const before = ALL.filter(passes).length;
+    hud(`${d.label} ${side === "min" ? "≥" : "≤"} ${fmt(x, d.dp)} — ${before} remain`);
+    render();
+  }
+
+  function typedThreshold() {
+    const d = dimX(), r = ranges[d.key];
+    const raw = prompt(
+      `${d.label} filter\n${d.low} → ${d.high}\n` +
+      `range ${fmt(r ? r.min : 0, d.dp)} … ${fmt(r ? r.max : 1, d.dp)}\n\n` +
+      `enter e.g.  >40   or   <0.25   (blank clears)`,
+      "");
+    if (raw === null) return;
+    const s = raw.trim();
+    snapshot();
+    if (!s) { delete thresholds[d.key]; hud(`${d.label} filter cleared`); return render(); }
+    const m = s.match(/^([<>]=?)\s*(-?\d+(?:\.\d+)?)$/);
+    if (!m) return hud(`could not read "${s}" — use >40 or <0.25`, true);
+    const val = parseFloat(m[2]);
+    const t = thresholds[d.key] = {};
+    if (m[1][0] === ">") t.min = val; else t.max = val;
+    hud(`${d.label} ${m[1][0]}= ${fmt(val, d.dp)} — ${ALL.filter(passes).length} remain`);
+    render();
+  }
+
+  /* Scoring is a commit, so it snapshots and is undoable like any disposition.
+     Number keys stay bound to preview; scoring takes bracket-nudge and shifted
+     digits, so auditioning a voice can still never change its rating. */
+  function setScore(val, rel) {
+    const v = cur();
+    if (!v) return;
+    snapshot();
+    if (rel) {
+      const base = v.score == null ? ELO_BASE : v.score;
+      v.score = Math.max(SCORE_MIN, Math.min(SCORE_MAX, base + val * ELO_NUDGE));
+    } else {
+      v.score = val;
+    }
+    v.scoreSource = "manual";
+    dirty++;
+    hud(v.score == null ? `${v.label} unrated`
+                        : `${v.label} rated ${v.score.toFixed(0)} (${fmtComp(v)})`);
+    render();
+  }
+  function clearScore() {
+    const v = cur();
+    if (!v) return;
+    snapshot(); v.score = null; v.scoreSource = null;
+    hud(`${v.label} unrated`); render();
+  }
+
+  function submit(action) {
+    stop();
+    const body = {
+      dispositions: ALL.map(v => ({
+        label: v.label, kept: v.kept, cut: v.cut, promoted: v.star,
+        note: v.note, escalate: v.escalate, values: v.values,
+        rating: v.score, ratingSource: v.scoreSource
+      })),
+      rated: ALL.filter(v => v.score != null)
+                .sort((a, b) => b.score - a.score)
+                .map(v => ({ label: v.label, rating: v.score })),
+      shortlist: ALL.filter(v => v.kept || v.star).map(v => v.label),
+      cut: ALL.filter(v => v.cut).map(v => v.label),
+      promoted: ALL.filter(v => v.star).map(v => v.label),
+      escalated: ALL.filter(v => v.escalate).map(v => v.label),
+      filters: {
+        hidPoorRecordings: gatesOn, hidHeavyFry: fryOn,
+        thresholds: JSON.parse(JSON.stringify(thresholds)),
+        survivors: ALL.filter(passes).map(v => v.label)
+      },
+      lastDimension: dimX().key, lastDimensionY: dimY().key, scatter,
+      action: action || "save"
+    };
+    hud("saving…");
+    fetch("/submit", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    }).then(r => r.json()).then(r => {
+      /* A submit is a checkpoint, not an exit. The page stays exactly where it
+         was — same dimension, same focus, same scroll — and only the fields the
+         save changed are folded back in. Tearing the page down to prove a save
+         happened costs the human their place for no information. */
+      if (!r || !r.persisted) {
+        document.body.innerHTML =
+          "<p style='padding:20px;font:13px ui-monospace'>submitted — you can close this tab</p>";
+        return;
+      }
+      let moved = 0;
+      if (r.changes) {
+        for (const v of ALL) {
+          const c = r.changes[v.label];
+          if (!c) continue;
+          if (typeof c.rating === "number" && c.rating !== v.score) {
+            v.score = c.rating; moved++;
+          }
+          if (c.ratingSource !== undefined) v.scoreSource = c.ratingSource;
+          if (typeof c.comparisons === "number") v.comparisons = c.comparisons;
+          if (typeof c.wins === "number") v.wins = c.wins;
+          if (typeof c.losses === "number") v.losses = c.losses;
+          if (typeof c.predicted_rating === "number") {
+            v.values.predicted_rating = c.predicted_rating;
+          }
+        }
+      }
+      dirty = 0;
+      render();
+      const note = (r.message || "").split("\n").filter(Boolean).pop() || "";
+      hud(`saved · ${moved} rating${moved === 1 ? "" : "s"} updated`
+          + (note ? ` · ${note}` : ""));
+    }).catch(e => hud("save failed: " + e.message, true));
+  }
+
+  document.addEventListener("keydown", e => {
+    const k = e.key;
+    if (k === "Enter") { e.preventDefault(); return submit(); }
+    if (compete) {
+      // LOW keys preview, HIGH keys commit — auditioning a contender can never
+      // crown it by accident, which is the whole point of the split.
+      if (k >= "1" && k <= "5") { e.preventDefault(); return playContender(+k - 1); }
+      if (k >= "6" && k <= "9") { e.preventDefault(); return crown(+k - 6); }
+      if (k === "0") { e.preventDefault(); return crown(PER_ROUND - 1); }
+      if (k === "ArrowUp") {
+        e.preventDefault();
+        if (tieMode) return commitTie();
+        tieMode = true; tieSel.clear();
+        hud("TIE MODE ON · pick co-winners with 6-0 · ↑ commits · ↓ cancels");
+        return render();
+      }
+      if (k === "ArrowDown") {
+        e.preventDefault();
+        if (tieMode) {
+          tieMode = false; tieSel.clear();
+          hud("tie mode cancelled — nothing committed");
+          return render();
+        }
+        nextBout(); hud("skipped"); return render();
+      }
+      if (k.toLowerCase() === "x") {
+        e.preventDefault(); snapshot();
+        bout.forEach(v => { v.score = ratingOf(v) - K_FACTOR / 2; v.comparisons++;
+                            v.scoreSource = "manual"; });
+        dirty++; hud("all weak — every contender demoted"); nextBout(); return render();
+      }
+      if (k === "Escape" || k.toLowerCase() === "v") {
+        e.preventDefault(); compete = false; tieMode = false; tieSel.clear(); stop();
+        hud(`left competing · ${dirty} unsaved — ⏎ to bank`); return render();
+      }
+    }
+    if (k >= "1" && k <= "5") { e.preventDefault(); return play(+k); }
+    if (k === " ") { e.preventDefault(); stop(); return hud("stopped"); }
+
+    if (k === "]") { e.preventDefault(); return setScore(+1, true); }
+    if (k === "[") { e.preventDefault(); return setScore(-1, true); }
+    if (k === "\\") { e.preventDefault(); return clearScore(); }
+    const SHIFT_DIGIT = { "!": 1300, "@": 1400, "#": 1500, "$": 1600, "%": 1700 };
+    if (k in SHIFT_DIGIT) { e.preventDefault(); return setScore(SHIFT_DIGIT[k], false); }
+
+    if (k === ">") { e.preventDefault(); return cutAt("min"); }
+    if (k === "<") { e.preventDefault(); return cutAt("max"); }
+    if (k === "=") { e.preventDefault(); return typedThreshold(); }
+    if (k === "0") {
+      e.preventDefault(); snapshot(); delete thresholds[dimX().key];
+      hud(`${dimX().label} filter cleared`); return render();
+    }
+    if (k === "-") {
+      e.preventDefault(); snapshot();
+      Object.keys(thresholds).forEach(x => delete thresholds[x]);
+      hud("all threshold filters cleared"); return render();
+    }
+
+    /* Page keys jump by a screenful in the list, and by a decile of the batch
+       in scatter — a scatter has no rows to page through, so the equivalent of
+       a page is a big stride along the current sort order. */
+    const PAGE = 20;
+    if (k === "PageDown" || k === "PageUp") {
+      e.preventDefault();
+      const dir = k === "PageDown" ? 1 : -1;
+      const view = visible();
+      if (!view.length) return;
+      const stride = scatter ? Math.max(1, Math.round(view.length / 10)) : PAGE;
+      setFocusIndex(focusIndex() + dir * stride);
+      hud(`${k === "PageDown" ? "page down" : "page up"} → ${focusIndex() + 1}/${view.length}`);
+      return render();
+    }
+    if (k === "Home") { e.preventDefault(); setFocusIndex(0); return render(); }
+    if (k === "End") { e.preventDefault(); setFocusIndex(visible().length - 1); return render(); }
+
+    if (scatter) {
+      if (k === "ArrowRight") { e.preventDefault(); return step(1, 0); }
+      if (k === "ArrowLeft") { e.preventDefault(); return step(-1, 0); }
+      if (k === "ArrowUp") { e.preventDefault(); return step(0, -1); }
+      if (k === "ArrowDown") { e.preventDefault(); return step(0, 1); }
+      if (k === ".") { e.preventDefault(); di = (di + 1) % DIMS.length; return render(); }
+      if (k === ",") { e.preventDefault(); di = (di - 1 + DIMS.length) % DIMS.length; return render(); }
+      if (k === "'") { e.preventDefault(); dj = (dj + 1) % DIMS.length; return render(); }
+      if (k === ";") { e.preventDefault(); dj = (dj - 1 + DIMS.length) % DIMS.length; return render(); }
+    } else {
+      if (k === "ArrowDown") { e.preventDefault(); setFocusIndex(focusIndex() + 1); return render(); }
+      if (k === "ArrowUp") { e.preventDefault(); setFocusIndex(focusIndex() - 1); return render(); }
+      if (k === "ArrowRight") { e.preventDefault(); di = (di + 1) % DIMS.length; setFocusIndex(0); return render(); }
+      if (k === "ArrowLeft") { e.preventDefault(); di = (di - 1 + DIMS.length) % DIMS.length; setFocusIndex(0); return render(); }
+    }
+
+    const l = k.toLowerCase();
+    if (l === "k") { e.preventDefault(); return mark("kept"); }
+    if (l === "x") { e.preventDefault(); return mark("cut"); }
+    if (l === "p") { e.preventDefault(); return mark("star"); }
+    if (l === "v") { e.preventDefault(); scatter = !scatter; hud(scatter ? "scatter" : "list"); return render(); }
+    if (l === "s") { e.preventDefault(); desc = !desc; hud("sort reversed"); return render(); }
+    if (l === "r") {
+      e.preventDefault();
+      const n = visible().length;
+      if (n < 2) return hud("need at least 2 voices to rank", true);
+      roster = visible().slice();
+      compete = true;
+      bout = [];
+      nextBout();
+      hud(`competing over ${roster.length} · 1-5 play (repeat = next clip) · `
+          + `6-0 crown · V or Esc to leave`);
+      return render();
+    }
+    if (l === "g") { e.preventDefault(); gatesOn = !gatesOn; hud(`gates ${gatesOn ? "on" : "off"}`); return render(); }
+    if (l === "f") { e.preventDefault(); fryOn = !fryOn; hud(`fry filter ${fryOn ? "on" : "off"}`); return render(); }
+    if (l === "c") {
+      e.preventDefault();
+      const v = cur(); if (!v) return;
+      const t = prompt("note for " + v.label, v.note || "");
+      if (t !== null) { snapshot(); v.note = t; hud("noted " + v.label); render(); }
+      return;
+    }
+    if (l === "e") {
+      e.preventDefault();
+      const v = cur(); if (!v) return;
+      snapshot(); v.escalate = !v.escalate;
+      hud(`escalate → ${v.label} ${v.escalate ? "on" : "off"}`); return render();
+    }
+    if (l === "u" || k === "Backspace") {
+      e.preventDefault();
+      const s = undo.pop();
+      if (!s) return hud("nothing to undo", true);
+      s.marks.forEach(x => Object.assign(ALL[x.i], x));
+      Object.keys(thresholds).forEach(x => delete thresholds[x]);
+      Object.assign(thresholds, s.thresholds);
+      focusLabel = s.focusLabel;
+      // Restore the exact round too, so an undo puts the same five back in
+      // front of the human rather than a fresh draw they never judged.
+      if (s.bout) { bout = s.bout.slice(); tieMode = s.tieMode;
+                    tieSel = new Set(s.tieSel);
+                    clipCursor = (s.clipCursor || []).slice(); }
+      dirty = Math.max(0, dirty - 1);
+      hud("undone — same round restored"); return render();
+    }
+  });
+
+  window.addEventListener("resize", () => { if (scatter) render(); });
+
+  document.getElementById("title").textContent = HEAD.title || "Voice explorer";
+  render();
+  hud(`${ALL.length} items · ${DIMS.length} dimensions · V for scatter · < > to filter`);
+})();
+</script>

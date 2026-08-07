@@ -1,0 +1,143 @@
+<!--
+  matrix-board.html
+  Comparison-matrix data-board — options (rows) × criteria (columns), 2D keyboard cell navigation.
+  Responsibilities:
+    - render an options×criteria grid from the payload (criteria in head, option-rows in batch)
+    - 2D focus (row,col); strike at three granularities — cell (space), option-row (x), criterion-col (X)
+    - customize (c) a note on the focused cell; elevate (e) an option-row to the Workshop
+    - POST { dispositions, dropped_criteria, invalidated, escalated } to /submit
+  Elimination polarity (strike losers, don't pick winners). Payload injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>matrix-board</title>
+<style>
+  :root {
+    --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --strike:#c96f6f; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; letter-spacing:.04em; }
+  header .frontier { color:var(--dim); }
+  .grid-wrap { flex:1; overflow:auto; padding:16px; }
+  table { border-collapse:collapse; }
+  th, td { border:1px solid var(--edge); padding:7px 12px; text-align:left; vertical-align:top; }
+  thead th { background:#0f1116; color:var(--dim); font-weight:600; position:sticky; top:0; }
+  thead th.corner { background:transparent; border:none; }
+  tbody th { background:var(--panel); font-weight:700; white-space:nowrap; }         /* option labels */
+  td { background:var(--panel); min-width:110px; }
+  .colstruck { opacity:.32; }
+  .colstruck.critname { text-decoration:line-through; text-decoration-color:var(--strike); }
+  tr.rowstruck th, tr.rowstruck td { opacity:.32; }
+  tr.rowstruck th.optname { text-decoration:line-through; text-decoration-color:var(--strike); }
+  tr.rowesc th.optname { color:var(--esc); }
+  td.cell.focus, th.optname.focus, th.critname.focus { box-shadow:inset 0 0 0 2px var(--focus); }
+  td.cell.cstruck { color:var(--strike); text-decoration:line-through; text-decoration-color:var(--strike); }
+  td.cell .note { display:block; margin-top:4px; color:var(--custom); font-size:11px; }
+  footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title"></h1>
+  <div class="frontier" id="frontier"></div>
+</header>
+<div class="grid-wrap"><table id="grid"></table></div>
+<footer>
+  <div><kbd>←→↑↓</kbd> move cell · <kbd>space</kbd> strike cell · <kbd>x</kbd> strike option · <kbd>X</kbd> drop criterion · <kbd>c</kbd> note · <kbd>e</kbd> elevate · <kbd>⏎</kbd> submit</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const criteria = head.criteria || [];
+const options = PAYLOAD.batch || [];          // each: { label, cells:[...] }
+const R = options.length, C = criteria.length;
+
+const rowState = options.map(() => ({ struck:false, escalate:false }));
+const colState = criteria.map(() => ({ struck:false }));
+const cellState = options.map(() => criteria.map(() => ({ struck:false, note:null })));
+let fr = 0, fc = 0;   // focused (row, col)
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+document.getElementById('title').textContent = head.title || 'matrix-board — strike the losers';
+document.getElementById('frontier').textContent = head.frontier || '';
+
+function render(){
+  let h = '<thead><tr><th class="corner"></th>';
+  criteria.forEach((cr, c) => {
+    const cls = 'critname' + (colState[c].struck ? ' colstruck' : '') + (fr<0 && fc===c ? ' focus' : '');
+    h += '<th class="'+cls+'">'+esc(cr)+'</th>';
+  });
+  h += '</tr></thead><tbody>';
+  options.forEach((opt, r) => {
+    const rs = rowState[r];
+    const trcls = (rs.struck ? 'rowstruck ' : '') + (rs.escalate ? 'rowesc' : '');
+    h += '<tr class="'+trcls.trim()+'">';
+    h += '<th class="optname'+(fc<0 && fr===r ? ' focus':'')+'">'+esc(opt.label)+'</th>';
+    criteria.forEach((cr, c) => {
+      const cst = cellState[r][c];
+      const cls = 'cell' + (cst.struck ? ' cstruck':'') + (colState[c].struck ? ' colstruck':'')
+                + (fr===r && fc===c ? ' focus':'');
+      const val = (opt.cells && opt.cells[c] != null) ? esc(opt.cells[c]) : '·';
+      h += '<td class="'+cls+'">'+val + (cst.note ? '<span class="note">✎ '+esc(cst.note)+'</span>' : '') + '</td>';
+    });
+    h += '</tr>';
+  });
+  h += '</tbody>';
+  document.getElementById('grid').innerHTML = h;
+
+  const optOut = rowState.filter(s=>s.struck).length;
+  const critOut = colState.filter(s=>s.struck).length;
+  const cellsOut = cellState.reduce((n,row)=>n+row.filter(c=>c.struck).length,0);
+  document.getElementById('count').innerHTML =
+    '<b>'+optOut+'</b> options · <b>'+critOut+'</b> criteria · <b>'+cellsOut+'</b> cells struck';
+  const fcell = document.querySelector('#grid .focus');
+  if (fcell) fcell.scrollIntoView({ block:'nearest', inline:'nearest' });
+}
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (k==='ArrowRight'){ fc=Math.min(C-1,fc+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowLeft'){ fc=Math.max(0,fc-1); render(); e.preventDefault(); return; }
+  if (k==='ArrowDown'){ fr=Math.min(R-1,fr+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ fr=Math.max(0,fr-1); render(); e.preventDefault(); return; }
+  if (k==='Enter'){ submit(); e.preventDefault(); return; }
+  if (k===' '){ const c=cellState[fr][fc]; c.struck=!c.struck; render(); e.preventDefault(); return; }
+  if (k==='x'){ rowState[fr].struck=!rowState[fr].struck; render(); return; }           // strike option (row)
+  if (k==='X'){ colState[fc].struck=!colState[fc].struck; render(); return; }           // drop criterion (col)
+  if (k==='e'){ rowState[fr].escalate=!rowState[fr].escalate; render(); return; }       // elevate option
+  if (k==='c'){                                                                          // note on the focused cell
+    const cst=cellState[fr][fc];
+    const txt=window.prompt('Note on '+options[fr].label+' × '+criteria[fc]+':', cst.note||'');
+    if (txt!=null){ cst.note = txt.trim()||null; render(); }
+    return;
+  }
+});
+
+function submit(){
+  const dispositions = options.map((opt,r) => ({
+    option: opt.label,
+    struck: rowState[r].struck,
+    escalate: rowState[r].escalate,
+    struck_cells: criteria.filter((_,c)=>cellState[r][c].struck),
+    notes: criteria.reduce((o,cr,c)=>{ if(cellState[r][c].note) o[cr]=cellState[r][c].note; return o; }, {})
+  }));
+  const dropped_criteria = criteria.filter((_,c)=>colState[c].struck);
+  const invalidated = options.filter((_,r)=>rowState[r].struck).map(o=>o.label);
+  const escalated = options.filter((_,r)=>rowState[r].escalate).map(o=>o.label);
+  fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ dispositions, dropped_criteria, invalidated, escalated }) })
+    .then(()=>{ document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — you can close this tab.</div>'; });
+}
+
+render();
+</script>
+</body>
+</html>

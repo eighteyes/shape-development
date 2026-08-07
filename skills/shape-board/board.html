@@ -1,0 +1,315 @@
+<!--
+  board.html
+  shape-board round view — keyboard-driven Q&A board over a shape doc, as a growing linear queue.
+  Responsibilities:
+    - render the shape doc (read-only) beside a single flat column of question cards (no spatial nesting)
+    - drive disposition by keyboard: 1-5 toggle (multi), s skip, c custom, e escalate, a ask, ? explain, x expand-mark, arrows move, Enter run/submit
+    - answering a branch (or x on it) expands it IMMEDIATELY: its prebaked children append to the END of the queue
+    - Enter only submits (guarded: if open cards remain it arms first, so a cold Enter can't throw the round away)
+    - answered cards collapse to a one-line receipt; children carry a breadcrumb back to their parent
+    - x on a leaf sets a growth request — it rides out as extended[] for the agent to grow next round (the llm cycle)
+    - POST { dispositions, escalated, explained, asked, extended, expanded, frontier } to /submit
+  Payload is injected server-side by replacing the sentinel on the PAYLOAD line below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>shape-board</title>
+<style>
+  :root {
+    --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --pick:#6ee7a8; --skip:#7f8794; --custom:#8ab4ff; --esc:#f08fb0;
+    --explain:#b49bff; --ask:#5ec8e8; --extend:#f0c674;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); }
+  .wrap { display:grid; grid-template-columns:minmax(320px,2fr) 3fr; height:100vh; }
+  .doc, .cards { overflow-y:auto; padding:20px 22px; }
+  .doc { border-right:1px solid var(--edge); background:#111318; white-space:pre-wrap; color:var(--dim); }
+  .doc h2 { color:var(--ink); font-size:13px; letter-spacing:.08em; text-transform:uppercase; margin:0 0 12px; }
+  .doc .atarget { border-radius:3px; padding:0 2px; color:var(--ink); }
+  .doc .atarget.flash { animation: aflash 0.9s ease-out; }
+  @keyframes aflash { from { background:var(--focus); color:#14161a; } to { background:transparent; color:var(--ink); } }
+  .head { font-size:12px; color:var(--dim); letter-spacing:.05em; margin:0 0 14px; padding-bottom:8px; border-bottom:1px solid var(--edge); }
+  .head b { color:var(--ink); }
+  .card { border:1px solid var(--edge); border-radius:8px; padding:14px 16px; margin:0 0 12px; background:var(--panel); }
+  .card.focus { border-color:var(--focus); box-shadow:0 0 0 1px var(--focus); }
+  .card.marked { border-left:3px solid var(--extend); }
+  .card.collapsed { padding:8px 16px; opacity:.7; }
+  .card.collapsed.focus { opacity:1; }
+  .card .crumb { font-size:11px; color:var(--dim); margin-bottom:4px; }
+  .card .anchor { font-size:11px; color:var(--dim); letter-spacing:.05em; margin-bottom:6px; }
+  .card .q { font-weight:600; margin-bottom:10px; }
+  .card.collapsed .q { margin-bottom:2px; font-weight:500; }
+  .card .q .qnum { color:var(--focus); font-weight:700; margin-right:4px; }
+  .card .q .mk { font-size:11px; margin-left:6px; color:var(--extend); }
+  .card .q .mk.dim { color:var(--dim); }
+  .choice { display:flex; gap:10px; padding:5px 8px; border-radius:5px; margin:3px 0; }
+  .choice .n { color:var(--focus); font-weight:700; min-width:1.2em; }
+  .choice .body { flex:1; }
+  .choice .cons { color:var(--dim); font-size:12px; }
+  .choice.sel { background:#232833; }
+  .choice.sel .n { color:var(--pick); }
+  .state { margin-top:8px; font-size:12px; min-height:1.2em; }
+  .card.collapsed .state { margin-top:2px; }
+  .state.pick { color:var(--pick); }
+  .state.skip { color:var(--skip); }
+  .state.custom { color:var(--custom); }
+  .state.esc { color:var(--esc); }
+  .state.explain { color:var(--explain); }
+  .state.ask { color:var(--ask); }
+  footer { position:fixed; bottom:0; left:0; right:0; display:flex; justify-content:space-between;
+    padding:8px 16px; background:#0f1116; border-top:1px solid var(--edge); font-size:12px; color:var(--dim); }
+  footer b { color:var(--ink); }
+  kbd { background:#262b34; border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="doc" id="doc"></div>
+  <div class="cards" id="cards"><div class="head" id="head"></div><div id="list"></div></div>
+</div>
+<footer>
+  <div><kbd>1-5</kbd> toggle · <kbd>x</kbd> expand · <kbd>s</kbd> skip · <kbd>c</kbd> custom · <kbd>e</kbd> escalate · <kbd>a</kbd> ask · <kbd>?</kbd> explain · <kbd>↑↓</kbd> move · <kbd>⏎</kbd> submit</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+// tolerate both field spellings (shape-interrogator emits `question`, board renders `q`);
+// normalize tree fields so a plain flat payload (no id/parent/tier) still works — every card
+// becomes a root with a synthesized id, i.e. the old flat board is the all-roots case.
+const batch = PAYLOAD.batch.map((x, i) => {
+  const y = (x.q == null && x.question != null) ? Object.assign({}, x, {q: x.question}) : Object.assign({}, x);
+  if (y.id == null) y.id = 'q' + i;
+  if (y.parent === undefined) y.parent = null;
+  return y;
+});
+const HEAD = PAYLOAD.head || {};
+const state = batch.map(() => ({ picks:[], skip:false, custom:null, escalated:false, explain:false, ask:false, mark:false }));
+
+// tree indices — id lookup and children buckets (parent === null are the roots)
+const byId = new Map(batch.map((x, i) => [x.id, i]));
+const childrenByParent = new Map();
+batch.forEach((x, i) => {
+  const p = x.parent == null ? null : x.parent;
+  if (!childrenByParent.has(p)) childrenByParent.set(p, []);
+  childrenByParent.get(p).push(i);
+});
+
+// the queue IS the visible list — a flat, append-only column. Seeded with the roots; a branch's
+// children are appended to the END when the human runs its expand-mark (never nested inline).
+let queue = [...(childrenByParent.get(null) || [])];
+const inQueue = new Set(queue);
+const queuedParents = new Set();   // ids whose children are already in the queue (don't re-append)
+let focus = 0;                     // index into `queue`
+let armed = false;                 // submit-guard: when open cards remain, Enter arms before it commits
+
+document.getElementById('doc').innerHTML = buildDoc();
+if (HEAD.title || HEAD.frontier) {
+  document.getElementById('head').innerHTML =
+    (HEAD.title ? '<b>' + escapeHtml(HEAD.title) + '</b>' : '')
+    + (HEAD.frontier ? '  ·  ' + escapeHtml(String(HEAD.frontier)) : '');
+}
+
+function escapeHtml(s){ return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function slug(s){ return String(s).replace(/[^a-z0-9]+/gi,'-').toLowerCase(); }
+function trunc(s){ s = String(s); return s.length > 52 ? s.slice(0, 51) + '…' : s; }
+
+// seed α (anchor-scroll): make the doc pane addressable — wrap the first occurrence of each
+// item's anchor text in a scrollable target span, so focusing an item can steer the pane.
+function buildDoc(){
+  let html = escapeHtml(PAYLOAD.docText || '(empty)');
+  const seen = new Set();
+  batch.forEach(q => {
+    if (q.anchor == null || seen.has(q.anchor)) return;
+    seen.add(q.anchor);
+    const needle = escapeHtml(q.anchor);
+    const at = html.indexOf(needle);
+    if (at < 0) return;   // anchor text not present in the doc — no target, graceful no-op
+    html = html.slice(0, at) + '<span class="atarget" id="anch-'+slug(q.anchor)+'">'
+         + needle + '</span>' + html.slice(at + needle.length);
+  });
+  return '<h2>Shape doc</h2>' + html;
+}
+
+// focus an item -> its context section scrolls into view and flashes (context-follow)
+function anchorScroll(bi){
+  const a = batch[bi] && batch[bi].anchor;
+  if (a == null) return;
+  const el = document.getElementById('anch-'+slug(a));
+  if (!el) return;
+  el.scrollIntoView({ block:'center', behavior:'smooth' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
+
+function hasChildren(bi){ const c = childrenByParent.get(batch[bi].id); return !!(c && c.length); }
+// a mark is expandable only if the branch has prebaked children not yet queued
+function canExpand(bi){
+  const id = batch[bi].id;
+  if (queuedParents.has(id)) return false;
+  return (childrenByParent.get(id) || []).some(k => !inQueue.has(k));
+}
+function isResolved(bi){ const s = state[bi]; return s.picks.length>0 || s.skip || s.custom!=null || s.escalated || s.explain || s.ask; }
+
+// expand a branch NOW: append its unqueued prebaked children to the END of the queue (one-way).
+// Triggered immediately by answering the branch or pressing x on it — no deferred Enter step.
+function expandNow(bi){
+  const id = batch[bi].id;
+  if (queuedParents.has(id)) return;
+  const kids = (childrenByParent.get(id) || []).filter(k => !inQueue.has(k));
+  if (!kids.length) return;
+  kids.forEach(k => { queue.push(k); inQueue.add(k); });
+  queuedParents.add(id);
+}
+
+function render(){
+  if (focus >= queue.length) focus = Math.max(0, queue.length - 1);
+  const root = document.getElementById('list');
+  root.innerHTML = '';
+  queue.forEach((bi, pos) => {
+    const q = batch[bi], s = state[bi];
+    const card = document.createElement('div');
+    const resolved = isResolved(bi);
+    const collapsed = resolved && pos!==focus;   // keep choices visible WHILE focused so multi-select survives; collapse only on move-off
+    card.className = 'card' + (pos===focus?' focus':'') + (collapsed?' collapsed':'') + (s.mark?' marked':'');
+    let h = '';
+    // breadcrumb — a delinearized child keeps a pointer back to the question it came from
+    if (q.parent != null && byId.has(q.parent)) h += '<div class="crumb">↳ '+escapeHtml(trunc(batch[byId.get(q.parent)].q))+'</div>';
+    if (q.anchor != null) h += '<div class="anchor">⚓ '+escapeHtml(q.anchor)+'</div>';
+    let mk = '';
+    if (s.mark) mk = '<span class="mk">✚ growth requested → agent</span>';
+    else if (canExpand(bi)) mk = '<span class="mk dim">＋ answer or x to expand</span>';
+    else if (!hasChildren(bi) && !resolved) mk = '<span class="mk dim">＋ x to request depth</span>';
+    h += '<div class="q"><span class="qnum">Q'+(pos+1)+'</span> '+escapeHtml(q.q)+' '+mk+'</div>';
+    if (!collapsed){
+      q.choices.forEach((c, ci) => {
+        const sel = s.picks.includes(ci) ? ' sel' : '';
+        h += '<div class="choice'+sel+'"><span class="n">'+(ci+1)+'</span>'
+          + '<span class="body">'+escapeHtml(c.label)
+          + (c.what_changes?'<div class="cons">'+escapeHtml(c.what_changes)+'</div>':'')
+          + '</span></div>';
+      });
+    }
+    h += '<div class="state '+stateClass(s)+'">'+stateLabel(s)+'</div>';
+    card.innerHTML = h;
+    root.appendChild(card);
+  });
+  const answered = queue.filter(bi => isResolved(bi)).length;
+  const open = queue.length - answered;
+  const latent = batch.length - queue.length;
+  const growth = queue.filter(bi => state[bi].mark).length;   // leaf growth-requests for the agent
+  const lead = armed
+    ? '<b style="color:var(--esc)">⏎ again to submit — '+open+' still open</b> · '
+    : '<b>⏎</b> submit · ';
+  document.getElementById('count').innerHTML =
+    lead + '<b>'+answered+'</b> answered · <b>'+open+'</b> open · <b>'+latent+'</b> latent'
+    + (growth ? ' · <b style="color:var(--extend)">'+growth+' growth</b>' : '');
+  const f = root.children[focus];
+  if (f) f.scrollIntoView({ block:'nearest' });
+  if (queue.length) anchorScroll(queue[focus]);   // seed α — the doc pane follows the focused item
+}
+
+function stateClass(s){
+  if (s.escalated) return 'esc';
+  if (s.explain) return 'explain';
+  if (s.ask) return 'ask';
+  if (s.custom!=null) return 'custom'; if (s.skip) return 'skip';
+  if (s.picks.length) return 'pick'; return '';
+}
+function stateLabel(s){
+  if (s.escalated) return '▸ escalated to Workshop';
+  if (s.explain) return '⬡ explain requested → agent will elaborate';
+  if (s.ask) return '⇆ ask requested → agent will open Q&A';
+  if (s.custom!=null) return '✎ custom: '+escapeHtml(s.custom);
+  if (s.skip) return '⤫ skipped';
+  if (s.picks.length) return '✓ '+[...s.picks].sort((a,b)=>a-b).map(i=>i+1).join(', ');
+  return '';
+}
+
+// s/c/e/?/a are exclusive resolutions — they clear picks and the mark; a pick only clears the
+// other non-pick resolutions (picks accumulate, and the mark rides alongside a picked branch).
+function clearAll(s){ s.picks=[]; s.skip=false; s.custom=null; s.escalated=false; s.explain=false; s.ask=false; s.mark=false; }
+function clearNonPick(s){ s.skip=false; s.custom=null; s.escalated=false; s.explain=false; s.ask=false; }
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (k!=='Enter') armed = false;   // any other key cancels a pending submit
+  if (k==='Enter'){
+    // Enter only submits — expansion is immediate on answer/x. Guard: if open cards remain, arm first
+    // so a cold-board Enter can't throw the round away.
+    const openLeft = queue.filter(bi => !isResolved(bi)).length;
+    if (openLeft>0 && !armed){ armed=true; render(); }   // arm: unanswered cards still on the board
+    else { submit(); }                                   // nothing open, or confirmed → commit
+    e.preventDefault(); return;
+  }
+  if (k==='ArrowDown'){ focus=Math.min(queue.length-1,focus+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ focus=Math.max(0,focus-1); render(); e.preventDefault(); return; }
+  if (!queue.length) return;
+
+  const bi = queue[focus];
+  const s = state[bi];
+
+  if (k>='1' && k<='5'){
+    const ci = Number(k)-1;
+    if (ci < batch[bi].choices.length){
+      clearNonPick(s);
+      const at = s.picks.indexOf(ci);
+      if (at>=0){ s.picks.splice(at,1); }   // toggle off
+      else { s.picks.push(ci); }            // toggle on
+      // answering a branch expands it immediately — its children append to the queue now
+      if (s.picks.length && canExpand(bi)) expandNow(bi);
+      render();
+    }
+    return;
+  }
+  if (k==='x'){
+    // expand at any layer: a branch reveals its children immediately; a leaf toggles a growth request
+    if (canExpand(bi)) expandNow(bi);
+    else if (!hasChildren(bi)) s.mark = !s.mark;   // leaf → ask the agent to grow this branch
+    render();
+    return;
+  }
+  // s/e/?/a toggle — pressing the set key again returns the card to unanswered (symmetry with x)
+  if (k==='s'){ const on=s.skip;      clearAll(s); s.skip=!on;      render(); return; }
+  if (k==='e'){ const on=s.escalated; clearAll(s); s.escalated=!on; render(); return; }
+  if (k==='?'){ const on=s.explain;   clearAll(s); s.explain=!on;   render(); return; }
+  if (k==='a'){ const on=s.ask;       clearAll(s); s.ask=!on;       render(); return; }
+  if (k==='c'){
+    const txt = window.prompt('Custom answer for:\n\n'+batch[bi].q, s.custom||'');
+    if (txt!=null && txt.trim()!==''){ clearAll(s); s.custom=txt.trim(); if (canExpand(bi)) expandNow(bi); render(); }
+    return;
+  }
+});
+
+function submit(){
+  const dispositions = [], escalated = [], explained = [], asked = [], extended = [];
+  queue.forEach(bi => {
+    const q = batch[bi], s = state[bi];
+    let obj;
+    if (s.escalated){ escalated.push(q.q); obj = { q:q.q, escalate:true }; }
+    else if (s.explain){ explained.push(q.q); obj = { q:q.q, explain:true }; }
+    else if (s.ask){ asked.push(q.q); obj = { q:q.q, ask:true }; }
+    else if (s.custom!=null){ obj = { q:q.q, custom:s.custom }; }
+    else if (s.picks.length){
+      const idx = [...s.picks].sort((a,b)=>a-b);
+      obj = { q:q.q, picks:idx.map(i=>q.choices[i].label), pick_indices:idx };
+    }
+    else { obj = { q:q.q, skip:true }; }   // untouched active cards default to skip
+    // an unconsumed mark on a card whose children were never queued = "grow deeper here" for the agent
+    if (s.mark && !queuedParents.has(q.id)){ obj.extend = 1; obj.branch = q.id; extended.push({ branch:q.id, q:q.q, levels:1 }); }
+    dispositions.push(obj);
+  });
+  const answered = queue.filter(bi => isResolved(bi)).length;
+  const frontier = { answered, open: queue.length - answered, latent: batch.length - queue.length, total: batch.length };
+  const expanded = [...queuedParents];
+  fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ dispositions, escalated, explained, asked, extended, expanded, frontier }) })
+    .then(() => { document.body.innerHTML =
+      '<div style="padding:40px;font:16px ui-monospace">Submitted — you can close this tab.</div>'; });
+}
+
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,127 @@
+<!--
+  delta-board.html
+  Delta-slopegraph data-board — the model pre-ranks items (its guess); the human re-ranks; the connecting
+  slopes ARE the correction. Renders the context-correction thesis as a Tufte slopegraph: left column =
+  model's order (fixed, receded), right column = your order (reorderable, focused), lines connect each
+  item guess→now. Steep line = big disagreement = the signal.
+  Responsibilities:
+    - two ranked columns + SVG connectors; slope magnitude carries the delta (dim by default, accent the movers)
+    - keyboard: ↑↓ focus, Shift+↑↓ move the item in your ranking, ⏎ submit
+    - Tufte: recede the settled, reserve the one bright accent for focus; glyph=key idiom in the legend
+  Payload: { docText:"", head:{title,frontier,left_label?,right_label?}, batch:[{label, note?}] }
+           batch ORDER is the model's guess ranking (index 0 = rank 1). Injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>delta-board</title>
+<style>
+  :root { --bg:#14161a; --ink:#e6e9ef; --dim:#6b7280; --dimmer:#454b57; --edge:#2b303b;
+    --focus:#e2b341; --move:#8ab4ff; --line:#333944; --custom:#8ab4ff; --chip:#20242b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 20px; } header h1 { margin:0 0 2px; font-size:14px; font-weight:600; } header .frontier { color:var(--dim); }
+  .slopewrap { flex:1; position:relative; overflow:auto; }
+  .collabel { position:absolute; top:8px; color:var(--dim); font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
+  svg.slopes { position:absolute; top:0; left:0; pointer-events:none; }
+  .row { position:absolute; white-space:nowrap; }               /* an item label anchored at its rank position */
+  .row.left { text-align:right; color:var(--dimmer); }          /* model guess — receded */
+  .row.right { color:var(--dim); }                              /* your order — quiet until focused */
+  .row.right.focus { color:var(--ink); }
+  .row.right.moved { color:var(--ink); }
+  .row .rk { color:var(--dimmer); font-size:11px; }
+  .row.right.focus .rk { color:var(--focus); }
+  .row .dl { font-size:11px; color:var(--move); }               /* delta amount, direct-labeled on the mark */
+  footer { padding:8px 20px; border-top:1px solid var(--edge); font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
+  footer .leg b { color:var(--ink); } footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="slopewrap" id="wrap"><svg class="slopes" id="slopes"></svg></div>
+<footer>
+  <div class="leg"><kbd>↑↓</kbd> focus · <kbd>⇧↑↓</kbd> move item · <kbd>⏎</kbd> submit &nbsp; — &nbsp; slope = your correction of the model's guess</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const items = PAYLOAD.batch || [];               // batch order = model's guess ranking
+const N = items.length;
+const guessRank = items.map((_,i)=>i);            // fixed: rank of each item in the model's guess (0=best)
+let order = items.map((_,i)=>i);                  // human order: order[position] = item index; starts = guess
+let focusPos = 0;                                 // focused POSITION in the human column
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+document.getElementById('title').textContent = head.title || 'delta — re-rank; the slopes are your correction';
+document.getElementById('frontier').textContent = head.frontier || '';
+const LEFTL = head.left_label || "model's guess", RIGHTL = head.right_label || 'your ranking';
+
+const TOP=44, ROWH=30, LEFTX=250, RIGHTX=430;
+function yFor(rank){ return TOP + rank*ROWH; }
+
+function render(){
+  const wrap = document.getElementById('wrap');
+  [...wrap.querySelectorAll('.row,.collabel')].forEach(el=>el.remove());
+  // column labels
+  const la=document.createElement('div'); la.className='collabel'; la.style.left=(LEFTX-140)+'px'; la.textContent=LEFTL; wrap.appendChild(la);
+  const lb=document.createElement('div'); lb.className='collabel'; lb.style.left=(RIGHTX+16)+'px'; lb.textContent=RIGHTL; wrap.appendChild(lb);
+  // human position of each item index
+  const humanPos = {}; order.forEach((it,p)=>humanPos[it]=p);
+  // svg connectors: for each item, line from its guess-rank (left) to its human-pos (right)
+  const svg = document.getElementById('slopes');
+  svg.setAttribute('width', RIGHTX+260); svg.setAttribute('height', TOP + N*ROWH + 20);
+  let lines='';
+  items.forEach((it,idx)=>{
+    const yL=yFor(guessRank[idx])+7, yR=yFor(humanPos[idx])+7;
+    const delta=Math.abs(guessRank[idx]-humanPos[idx]);
+    const foc = (humanPos[idx]===focusPos);
+    const col = foc ? 'var(--focus)' : (delta>0 ? 'var(--move)' : 'var(--line)');
+    const w = foc ? 2 : (delta>0 ? 1.5 : 1);
+    const op = foc ? 1 : (delta>0 ? 0.55 : 0.28);
+    lines += '<line x1="'+LEFTX+'" y1="'+yL+'" x2="'+RIGHTX+'" y2="'+yR+'" stroke="'+col+'" stroke-width="'+w+'" opacity="'+op+'"/>';
+  });
+  svg.innerHTML = lines;
+  // left column (model guess, fixed) — receded
+  items.forEach((it,idx)=>{
+    const el=document.createElement('div'); el.className='row left';
+    el.style.left=(LEFTX-230)+'px'; el.style.top=yFor(guessRank[idx])+'px'; el.style.width='222px';
+    el.innerHTML='<span class="rk">'+(guessRank[idx]+1)+'</span> '+esc(it.label);
+    wrap.appendChild(el);
+  });
+  // right column (human order) — quiet, focus bright, movers labeled with their delta
+  order.forEach((idx,pos)=>{
+    const delta = guessRank[idx]-pos;         // + = human moved it UP (ranks better than guess)
+    const moved = delta!==0;
+    const el=document.createElement('div');
+    el.className='row right'+(pos===focusPos?' focus':'')+(moved?' moved':'');
+    el.style.left=(RIGHTX+16)+'px'; el.style.top=yFor(pos)+'px';
+    el.innerHTML='<span class="rk">'+(pos+1)+'</span> '+esc(items[idx].label)
+      + (moved?' <span class="dl">'+(delta>0?'▲':'▼')+Math.abs(delta)+'</span>':'');
+    wrap.appendChild(el);
+  });
+  const movers = order.filter((idx,pos)=>guessRank[idx]!==pos).length;
+  document.getElementById('count').innerHTML = '<b>'+movers+'</b> / '+N+' moved from the model’s guess';
+}
+
+document.addEventListener('keydown', (e) => {
+  const k=e.key;
+  if (k==='Enter'){ submit(); e.preventDefault(); return; }
+  if (k==='ArrowDown' && !e.shiftKey){ focusPos=Math.min(N-1,focusPos+1); render(); e.preventDefault(); return; }
+  if (k==='ArrowUp' && !e.shiftKey){ focusPos=Math.max(0,focusPos-1); render(); e.preventDefault(); return; }
+  if (k==='ArrowDown' && e.shiftKey){ if(focusPos<N-1){ [order[focusPos],order[focusPos+1]]=[order[focusPos+1],order[focusPos]]; focusPos++; render(); } e.preventDefault(); return; }
+  if (k==='ArrowUp' && e.shiftKey){ if(focusPos>0){ [order[focusPos],order[focusPos-1]]=[order[focusPos-1],order[focusPos]]; focusPos--; render(); } e.preventDefault(); return; }
+});
+
+function submit(){
+  const humanPos={}; order.forEach((it,p)=>humanPos[it]=p);
+  const dispositions = items.map((it,idx)=>({ label:it.label, guess_rank:guessRank[idx]+1, human_rank:humanPos[idx]+1, delta:guessRank[idx]-humanPos[idx] }));
+  const moved = dispositions.filter(d=>d.delta!==0);
+  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dispositions,moved})})
+    .then(()=>{document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';});
+}
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,213 @@
+<!doctype html>
+<!--
+  SHAPE-demo.html
+  Ephemeral keyboard-driven disposition board — primitive kit demo.
+  Responsibilities: render AI-authored screens (explore/matrix/place/rank),
+  drive the tab/#/a-z grammar, serialize dispositions to JSON on submit.
+-->
+<meta charset="utf-8">
+<title>shape-board · cryptid heist</title>
+<style>
+  :root{--bg:#0e0f13;--fg:#d6d3c8;--dim:#6b6a63;--pick:#7fd18a;--skip:#3a3a3a;
+        --ai:#12141a;--hu:#151118;--hot:#e2b04a;--line:#22242c}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);color:var(--fg)}
+  header{display:flex;justify-content:space-between;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);background:#0b0c10}
+  header b{color:var(--hot)}
+  .tabs{display:flex;gap:6px}
+  .tab{padding:2px 10px;border:1px solid var(--line);border-radius:3px;color:var(--dim)}
+  .tab.on{color:var(--fg);border-color:var(--hot)}
+  .tab .n{color:var(--hot)}
+  main{display:grid;grid-template-columns:1fr 1fr;height:calc(100vh - 84px)}
+  .pane{overflow:auto;padding:14px 16px}
+  .pane.ai{background:var(--ai);border-right:1px solid var(--line)}
+  .pane.hu{background:var(--hu)}
+  .pane.focus{box-shadow:inset 0 0 0 2px var(--hot)}
+  .pane h2{font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);margin:0 0 10px}
+  .hint{display:inline-block;min-width:16px;text-align:center;color:#0e0f13;background:var(--hot);border-radius:2px;padding:0 4px;margin-right:8px;font-weight:700}
+  .row{display:flex;align-items:flex-start;padding:5px 6px;border-radius:4px}
+  .row.on{background:#1d2028}
+  .row.pickd{color:var(--pick)}
+  .filter{width:100%;background:#0b0c10;border:1px solid var(--line);color:var(--fg);padding:6px 8px;border-radius:4px;margin-bottom:10px;font:inherit}
+  table{border-collapse:collapse;width:100%}
+  th,td{border:1px solid var(--line);padding:6px 8px;text-align:center}
+  th{color:var(--dim);font-weight:400}
+  td.lab{text-align:left}
+  .cell.set{color:var(--pick);font-weight:700}
+  .quad{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:2px;height:60vh;margin-top:8px}
+  .q{border:1px solid var(--line);padding:8px;position:relative;overflow:auto}
+  .q .qname{color:var(--dim);font-size:11px;position:absolute;top:4px;left:6px}
+  .q .placed{margin-top:20px;color:var(--pick)}
+  .rank .slot{color:var(--dim)}
+  .rank .num{color:var(--hot);font-weight:700;margin-right:8px}
+  footer{position:fixed;bottom:0;left:0;right:0;display:flex;justify-content:space-between;padding:6px 14px;border-top:1px solid var(--line);background:#0b0c10;color:var(--dim);font-size:12px}
+  kbd{background:#1d2028;border:1px solid var(--line);border-radius:3px;padding:0 5px;color:var(--fg)}
+  pre{white-space:pre-wrap;color:var(--pick)}
+</style>
+
+<header>
+  <div>🦇 <b>cryptid heist</b> · steal the Mona Lisa's smile</div>
+  <div class="tabs" id="tabs"></div>
+</header>
+<main>
+  <section class="pane ai" id="ai"><h2>AI · context</h2><div id="aibody"></div></section>
+  <section class="pane hu focus" id="hu"><h2>Human · dispose</h2><div id="hubody"></div></section>
+</main>
+<footer>
+  <div><kbd>tab</kbd> panel · <kbd>1-4</kbd> screen · <kbd>a-z</kbd> target · <kbd>⏎</kbd> submit</div>
+  <div id="status"></div>
+</footer>
+
+<script>
+const ROSTER = [
+  ["Mothman","omen-prophet, hypnotic wings, terrible at small talk"],
+  ["Chupacabra","exsanguination specialist, allergic to garlic bread"],
+  ["Jersey Devil","aerial getaway, screeches during stealth ops"],
+  ["Bigfoot","muscle + alibi (never photographed clearly)"],
+  ["Nessie","aquatic exfil, needs a very large tank"],
+  ["Wendigo","cold logic, will eat the crew if unpaid"],
+  ["Jackalope","fast, cute, universally underestimated"],
+  ["Kraken","brute infrastructure, poor indoor mobility"],
+];
+const LETTERS="abcdefghijklmnopqrstuvwxyz".split("");
+
+// per-turn UI spec: numbered screens, each one primitive
+const SCREENS = [
+  {n:1,kind:"explore",title:"ROSTER — find your candidates",
+   ai:"Eight cryptids answered the ad. Filter, preview, pick the ones worth vetting.",
+   items:ROSTER.map(([name,desc],i)=>({id:name,label:name,preview:desc}))},
+  {n:2,kind:"matrix",title:"VET — rate the shortlist",
+   ai:"Score each survivor 1-3 on the traits a smile-heist actually needs.",
+   cols:["Stealth","Charm","Chaos"]},
+  {n:3,kind:"place",title:"PLACE — read the room",
+   ai:"Drop each pick into the trust×volume quadrant. Loud traitors sink the job.",
+   quads:["Loyal·Quiet","Loyal·Loud","Treacherous·Quiet","Treacherous·Loud"]},
+  {n:4,kind:"rank",title:"CREW — final marching order",
+   ai:"Rank the finalists. #1 goes in first."},
+];
+
+const state = {
+  screen:0, panel:"hu",
+  explore:{filter:"",cursor:0,picked:new Set()},
+  matrix:{r:0,c:0,cells:{}},        // cells["Mothman|Stealth"]=2
+  place:{cursor:0,q:0,placed:{}},   // placed["Mothman"]=quadIndex; q=highlighted quadrant
+  rank:{order:[],cursor:0},
+};
+
+const $=s=>document.querySelector(s);
+function shortlist(){return [...state.explore.picked]}
+
+function render(){
+  // tabs
+  $("#tabs").innerHTML=SCREENS.map((s,i)=>
+    `<span class="tab ${i===state.screen?'on':''}"><span class="n">${s.n}</span> ${s.title.split(" ")[0]}</span>`).join("");
+  const s=SCREENS[state.screen];
+  $("#ai").classList.toggle("focus",state.panel==="ai");
+  $("#hu").classList.toggle("focus",state.panel==="hu");
+  $("#aibody").innerHTML=`<p>${s.ai}</p><p style="color:var(--dim)">screen ${s.n}/4 · primitive: <b style="color:var(--hot)">${s.kind}</b></p>`+
+    (s.kind==="explore"&&state.explore.cursor<visibleItems().length?
+      `<div style="margin-top:10px;border-top:1px solid var(--line);padding-top:10px"><b>${visibleItems()[state.explore.cursor].label}</b><br>${visibleItems()[state.explore.cursor].preview}</div>`:"");
+  $("#hubody").innerHTML = ({explore:rExplore,matrix:rMatrix,place:rPlace,rank:rRank})[s.kind]();
+  $("#status").textContent=`picked ${state.explore.picked.size} · scored ${Object.keys(state.matrix.cells).length} · placed ${Object.keys(state.place.placed).length}`;
+}
+
+function visibleItems(){
+  const f=state.explore.filter.toLowerCase();
+  return SCREENS[0].items.filter(it=>it.label.toLowerCase().includes(f)||it.preview.toLowerCase().includes(f));
+}
+function rExplore(){
+  const its=visibleItems();
+  return `<input class="filter" id="filt" placeholder="type to filter…" value="${state.explore.filter}">`+
+    its.map((it,i)=>`<div class="row ${i===state.explore.cursor?'on':''} ${state.explore.picked.has(it.id)?'pickd':''}">
+      <span class="hint">${LETTERS[i]}</span>${state.explore.picked.has(it.id)?'✓ ':''}${it.label}</div>`).join("")+
+    `<p style="color:var(--dim);margin-top:10px">a-z toggle · type filter · tab→AI to preview</p>`;
+}
+function rMatrix(){
+  const rows=shortlist(); if(!rows.length)return "<p style='color:var(--dim)'>No picks yet — go to screen <b>1</b>.</p>";
+  const cols=SCREENS[1].cols;
+  let h="<table><tr><th></th>"+cols.map((c,ci)=>`<th>${ci+1}·${c}</th>`).join("")+"</tr>";
+  rows.forEach((r,ri)=>{h+=`<tr><td class="lab"><span class="hint">${LETTERS[ri]}</span>${r}</td>`+
+    cols.map(c=>{const v=state.matrix.cells[r+"|"+c];const on=ri===state.matrix.r&&cols[state.matrix.c]===c;
+      return `<td class="cell ${v?'set':''}" style="${on?'outline:2px solid var(--hot)':''}">${v||"·"}</td>`}).join("")+"</tr>"});
+  h+="</table><p style='color:var(--dim);margin-top:8px'>a-z pick row · <kbd>←/→</kbd> col · <kbd>space</kbd> cycle score · <kbd>1-4</kbd> screen</p>";
+  return h;
+}
+function rPlace(){
+  const picks=shortlist(); if(!picks.length)return "<p style='color:var(--dim)'>No picks yet — screen <b>1</b>.</p>";
+  const cur=picks[state.place.cursor];
+  const qs=SCREENS[2].quads;
+  let h=`<p>placing: <b class="hint">${cur?LETTERS[0]:''}</b> <b>${cur||"— done —"}</b> &nbsp; <span style="color:var(--dim)">(a-z cycle who)</span></p><div class="quad">`;
+  qs.forEach((q,qi)=>{h+=`<div class="q" style="${qi===state.place.q?'outline:2px solid var(--hot)':''}"><span class="qname">${q}</span><div class="placed">`+
+    picks.filter(p=>state.place.placed[p]===qi).map(p=>p).join("<br>")+`</div></div>`});
+  h+="</div><p style='color:var(--dim);margin-top:8px'>a-z choose who · <kbd>←↑↓→</kbd> move quadrant · <kbd>space</kbd> drop · <kbd>1-4</kbd> screen</p>";
+  return h;
+}
+function rRank(){
+  const picks=shortlist(); if(!picks.length)return "<p style='color:var(--dim)'>No picks yet — screen <b>1</b>.</p>";
+  const unranked=picks.filter(p=>!state.rank.order.includes(p));
+  let h='<div class="rank">'+state.rank.order.map((p,i)=>`<div class="row"><span class="num">${i+1}</span>${p}</div>`).join("");
+  h+=unranked.map((p,i)=>`<div class="row ${i===state.rank.cursor?'on':''}"><span class="hint">${LETTERS[i]}</span>${p}</div>`).join("");
+  h+="</div><p style='color:var(--dim);margin-top:8px'>a-z append next in order · <kbd>⏎</kbd> submit</p>";
+  return h;
+}
+
+function serialize(){
+  return {
+    explore:{selected:shortlist()},
+    matrix:{rows:shortlist(),cols:SCREENS[1].cols,cells:state.matrix.cells},
+    place:Object.fromEntries(Object.entries(state.place.placed).map(([k,v])=>[k,SCREENS[2].quads[v]])),
+    rank:state.rank.order,
+  };
+}
+function submit(){
+  document.body.innerHTML=`<div style="padding:30px"><h2 style="color:var(--hot)">dispositions submitted → JSON</h2>
+    <pre>${JSON.stringify(serialize(),null,2)}</pre>
+    <p style="color:var(--dim)">This is the blob the blocked skill call returns to the agent.</p></div>`;
+}
+
+addEventListener("keydown",e=>{
+  const s=SCREENS[state.screen];
+  const typing = document.activeElement && document.activeElement.id==="filt";
+  // GLOBAL grammar — these never yield to a primitive
+  if(e.key==="Tab"){e.preventDefault();state.panel=state.panel==="hu"?"ai":"hu";return render()}
+  if(e.key==="Enter"&&!typing){return submit()}
+  if(/^[1-4]$/.test(e.key)&&!typing){state.screen=+e.key-1;return render()}  // # ALWAYS = screen
+  // arrows = spatial nav inside the focused primitive
+  if(e.key.startsWith("Arrow")){
+    if(s.kind==="matrix"){const cols=SCREENS[1].cols.length,rows=shortlist().length;
+      if(e.key==="ArrowRight")state.matrix.c=Math.min(state.matrix.c+1,cols-1);
+      if(e.key==="ArrowLeft")state.matrix.c=Math.max(state.matrix.c-1,0);
+      if(e.key==="ArrowDown")state.matrix.r=Math.min(state.matrix.r+1,rows-1);
+      if(e.key==="ArrowUp")state.matrix.r=Math.max(state.matrix.r-1,0);
+      e.preventDefault();return render()}
+    if(s.kind==="place"){let q=state.place.q;                     // 2x2: bit0=col(L/R), bit1=row(T/B)
+      if(e.key==="ArrowRight")q|=1; if(e.key==="ArrowLeft")q&=2;
+      if(e.key==="ArrowDown")q|=2;  if(e.key==="ArrowUp")q&=1;
+      state.place.q=q;e.preventDefault();return render()}
+  }
+  // space = set/drop value in the focused primitive
+  if(e.key===" "&&!typing){
+    if(s.kind==="matrix"){const k=curCellKey();if(k)state.matrix.cells[k]=((state.matrix.cells[k]||0)%3)+1;e.preventDefault();return render()}
+    if(s.kind==="place"){const picks=shortlist(),who=picks[state.place.cursor];
+      if(who){state.place.placed[who]=state.place.q;state.place.cursor=Math.min(state.place.cursor+1,picks.length-1)}
+      e.preventDefault();return render()}
+  }
+  if(typing)return;  // filter box keeps its letters
+  // a-z = target hints within the focused primitive
+  const li=LETTERS.indexOf(e.key.toLowerCase());
+  if(li>=0){
+    if(s.kind==="explore"){const its=visibleItems();if(its[li]){const id=its[li].id;state.explore.picked.has(id)?state.explore.picked.delete(id):state.explore.picked.add(id);state.explore.cursor=li}return render()}
+    if(s.kind==="matrix"){const rows=shortlist();if(rows[li])state.matrix.r=li;return render()}
+    if(s.kind==="place"){const picks=shortlist();if(picks.length)state.place.cursor=li%picks.length;return render()}
+    if(s.kind==="rank"){const picks=shortlist();const unranked=picks.filter(p=>!state.rank.order.includes(p));if(unranked[li])state.rank.order.push(unranked[li]);return render()}
+  }
+});
+function curCellKey(){const r=shortlist()[state.matrix.r];const c=SCREENS[1].cols[state.matrix.c];return r&&c?r+"|"+c:""}
+function setCell(v){const k=curCellKey();if(k&&v)state.matrix.cells[k]=v}
+
+// live filter binding
+document.addEventListener("input",e=>{if(e.target.id==="filt"){state.explore.filter=e.target.value;state.explore.cursor=0;
+  const its=visibleItems();$("#aibody"); render(); $("#filt").focus(); $("#filt").setSelectionRange(9999,9999);}});
+
+render();
+</script>

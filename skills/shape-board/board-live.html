@@ -1,0 +1,441 @@
+<!--
+  board-live.html
+  shape-board LIVE view — a 10-tall WINDOW scrolling over one continuous interview list, with a hidden DEPTH reserve the LLM fills ahead and a periodic sonnet reconcile that prunes/rewrites the open set.
+  Responsibilities:
+    - LIST: one ordered list = every ELIGIBLE question (seed OR parent answered), answered and open alike, in insertion order. Answered questions are never deleted.
+    - WINDOW: show a WIN-tall (default 10) slice of the list around the focus. Below WIN total questions (the opening ramp) the whole list shows; at or above WIN, always exactly WIN are on screen.
+    - SCROLL / RETRIEVE: ↑/↓ move the focus across the FULL list; when focus reaches a window edge the window scrolls. Scroll up to retrieve earlier (answered) questions and re-answer them.
+    - RESERVE: generated children of an unanswered parent stay hidden until their parent is answered (they become eligible and append to the list).
+    - RUN-AHEAD generation: the moment a resolved card is moved off, fire generation of its children into the reserve (the final answer reaches the generator).
+    - RECONCILE: every time the answered count crosses a full tree-WIDTH (default = seed count), POST /reconcile → server runs sonnet → {drop, rewrite}. Prunes redundant/weak OPEN questions (kept visible only in the depth-view) and rewrites weak wording. Answered questions are never touched.
+    - DEPTH-VIEW: press d to toggle a read-only inspector of the ENTIRE tree (every question, every depth, incl. pruned, with status + answer).
+    - answer by keyboard: 1-5 toggle, s skip, c custom, e escalate, a ask, ? explain; x = force-deepen this card now.
+    - poll GET /poll; generated children arrive live and land in the reserve.
+    - Enter = finish (guarded: warns once if any question is still open).
+  Payload (seed) is injected server-side by replacing the sentinel on the PAYLOAD line below. Seed SHOULD be 5-10 simple flat questions; head may declare {frontierCap, width, maxDepth}.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>shape-board · live</title>
+<style>
+  :root {
+    --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --pick:#6ee7a8; --skip:#7f8794; --custom:#8ab4ff; --esc:#f08fb0;
+    --explain:#b49bff; --ask:#5ec8e8; --extend:#f0c674; --reserve:#8ab4ff;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); }
+  .wrap { display:grid; grid-template-columns:minmax(320px,2fr) 3fr; height:100vh; }
+  .doc, .cards { overflow-y:auto; padding:20px 22px; }
+  .cards { scroll-behavior:smooth; }   /* answered questions glide up and out of view as you descend — no pop */
+  .doc { border-right:1px solid var(--edge); background:#111318; white-space:pre-wrap; color:var(--dim); }
+  .doc h2 { color:var(--ink); font-size:13px; letter-spacing:.08em; text-transform:uppercase; margin:0 0 12px; }
+  .doc .sec { margin:0 0 12px; padding-bottom:8px; border-bottom:1px solid var(--edge); }
+  .doc .sec-t { color:var(--ink); font-size:11px; letter-spacing:.05em; text-transform:uppercase; margin-bottom:3px; }
+  .doc .sec-b { color:var(--dim); white-space:pre-wrap; }
+  .doc .sec-empty { color:#4a505c; font-style:italic; }
+  .doc .sec.changed .sec-t { color:var(--pick); }
+  .doc .sec-upd { color:var(--pick); font-size:10px; text-transform:none; letter-spacing:0; }
+  .head { font-size:12px; color:var(--dim); letter-spacing:.05em; margin:0 0 14px; padding-bottom:8px; border-bottom:1px solid var(--edge); }
+  .head b { color:var(--ink); }
+  .card { border:1px solid var(--edge); border-left:3px solid var(--skip); border-radius:8px; padding:14px 16px; margin:0 0 12px; background:var(--panel); }   /* grey nub = unanswered */
+  .card.focus { border-color:var(--focus); box-shadow:0 0 0 1px var(--focus); }
+  .card.answered { border-left-color:var(--pick); }   /* green nub = answered (after .focus so it keeps the left edge) */
+  .card.collapsed { padding:8px 16px; opacity:.7; }
+  .card.collapsed.focus { opacity:1; }
+  .card.answered.collapsed { opacity:.55; }
+  .card .crumb { font-size:11px; color:var(--dim); margin-bottom:4px; }
+  .card .q { font-weight:600; margin-bottom:10px; }
+  .card.collapsed .q { margin-bottom:2px; font-weight:500; }
+  .card .q .qnum { color:var(--focus); font-weight:700; margin-right:4px; }
+  .card .q .mk { font-size:11px; margin-left:6px; color:var(--extend); }
+  .card .q .mk.dim { color:var(--dim); }
+  .choice { display:flex; gap:10px; padding:5px 8px; border-radius:5px; margin:3px 0; }
+  .choice .n { color:var(--focus); font-weight:700; min-width:1.2em; }
+  .choice .body { flex:1; }
+  .choice .cons { color:var(--dim); font-size:12px; }
+  .choice.sel { background:#232833; }
+  .choice.sel .n { color:var(--pick); }
+  .state { margin-top:8px; font-size:12px; min-height:1.2em; }
+  .card.collapsed .state { margin-top:2px; }
+  .state.pick { color:var(--pick); } .state.skip { color:var(--skip); } .state.custom { color:var(--custom); }
+  .state.esc { color:var(--esc); } .state.explain { color:var(--explain); } .state.ask { color:var(--ask); }
+  .dbg { font:12px/1.6 ui-monospace,monospace; }
+  .dbg .row { padding:3px 0; border-bottom:1px solid #1e2128; white-space:pre-wrap; }
+  .dbg .tag { display:inline-block; min-width:62px; text-align:center; font-size:10px; padding:1px 5px; border-radius:3px; margin-right:8px; color:#111; font-weight:700; }
+  .dbg .pruned { text-decoration:line-through; opacity:.5; }
+  .conflicts { border:1px solid var(--esc); border-radius:8px; padding:10px 14px; margin:0 0 12px; background:#2a1c22; color:var(--esc); font-size:12px; }
+  footer { position:fixed; bottom:0; left:0; right:0; display:flex; justify-content:space-between;
+    padding:8px 16px; background:#0f1116; border-top:1px solid var(--edge); font-size:12px; color:var(--dim); }
+  footer b { color:var(--ink); }
+  kbd { background:#262b34; border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+  #prog { position:fixed; top:0; left:0; height:3px; width:0; background:var(--pick); transition:width .35s ease; z-index:20; }
+</style>
+</head>
+<body>
+<div id="prog"></div>
+<div class="wrap">
+  <div class="doc" id="doc"></div>
+  <div class="cards" id="cards"><div class="head" id="head"></div><div id="list"></div></div>
+</div>
+<footer>
+  <div><kbd>1-5</kbd> toggle · <kbd>s</kbd> skip · <kbd>c</kbd> custom · <kbd>v</kbd> veto · <kbd>e</kbd> escalate · <kbd>a</kbd> ask · <kbd>?</kbd> explain · <kbd>x</kbd> deeper · <kbd>r</kbd> reconcile · <kbd>d</kbd> depth-view · <kbd>↑↓</kbd> scroll · <kbd>⏎</kbd> finish</div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const HEAD = PAYLOAD.head || {};
+// mutable batch: seed questions first; generated children append here as they arrive but stay in the hidden DEPTH reserve
+// (eligible=false) until their parent is answered, at which point they join the scrollable list.
+const batch = PAYLOAD.batch.map((x, i) => {
+  const y = (x.q == null && x.question != null) ? Object.assign({}, x, {q: x.question}) : Object.assign({}, x);
+  if (y.id == null) y.id = 'q' + i;
+  if (y.parent === undefined) y.parent = null;
+  return y;
+});
+const state = batch.map(() => newState());
+function newState(){ return { picks:[], skip:false, custom:null, escalated:false, explain:false, ask:false,
+  genFired:false, terminal:false, pruned:false, shapeFired:false }; }
+const MAX_DEPTH = Number((HEAD && HEAD.maxDepth) || 3);   // threads END here (fuzzy→2, shaping→3, spec-ready→4-5). Default 3.
+const WIDTH = Number((HEAD && HEAD.width) || batch.filter(q => q.parent == null).length || 8);   // reconcile fires every WIDTH answers
+const MIN_CTX = Number((HEAD && HEAD.minContext) || 3);   // hold ALL depth generation until this many answered — the first answers set the frame
+const byId = new Map(batch.map((x, i) => [x.id, i]));
+// dedup: normalize question text (drop punctuation + common filler) so near-rephrasings collide.
+function normQ(s){ return String(s).toLowerCase().replace(/[^a-z0-9 ]/g,' ')
+  .replace(/\b(the|a|an|is|are|am|do|does|did|you|your|it|its|to|for|of|what|whats|who|whom|how|will|would|should|be|this|that|these|those|primary|main)\b/g,' ')
+  .replace(/\s+/g,' ').trim(); }
+const seenNorm = new Set(batch.map(x => normQ(x.q)));
+let focus = 0;            // index into the ordered list — the highlighted card
+let focusId = null;       // id of the focused card — survives list mutations (appends, prunes)
+let lastScrolledId = null;// only smooth-scroll when the FOCUS moves; leave manual scroll-up-to-retrieve alone
+let armed = false;
+let debugView = false;    // d toggles the full-depth inspector
+let hideSubtree = false;  // h (depth-view only) collapses the dump to the focused node + its direct children
+let reconciling = false;  // a sonnet /reconcile is in flight
+let lastReconcileAt = 0;  // answered-count at the last reconcile fire
+let costInfo = null;      // running {calls, usd, tin, tout} from the server's claude -p spawns
+let vetoes = [];          // {q, reason} the human rejected — sent to gen as negative steering
+let conflicts = [];       // {a, b, note} contradictions flagged by the last reconcile
+// sectioned shape doc: seeded from head.sections (+ derived from the north-star on first reconcile), each section
+// rewritten in place when its driving questions close. Reconcile returns the full set every pass.
+let docSections = ((HEAD && HEAD.sections) || []).map(s => typeof s==='string'
+  ? { key:s, title:s, text:'' }
+  : { key:s.key, title:s.title||s.key, text:s.text||'' });
+
+function renderDoc(changed){
+  const el=document.getElementById('doc');
+  if (!docSections.length){ el.innerHTML='<h2>Shape doc</h2>'+escapeHtml(PAYLOAD.docText||'(empty)'); return; }
+  const filled=docSections.filter(s=>s.text&&s.text.trim()).length;
+  let h='<h2>Shape doc — '+filled+'/'+docSections.length+' shaped</h2>';
+  docSections.forEach(s=>{
+    const ch=changed&&changed.has(s.key);
+    h+='<div class="sec'+(ch?' changed':'')+'"><div class="sec-t">'+escapeHtml(s.title||s.key)
+      +(ch?' <span class="sec-upd">updated</span>':'')+'</div><div class="sec-b">'
+      +(s.text&&s.text.trim()?escapeHtml(s.text.trim()):'<span class="sec-empty">(not yet shaped)</span>')+'</div></div>';
+  });
+  el.innerHTML=h;
+}
+renderDoc();
+if (HEAD.title || HEAD.frontier)
+  document.getElementById('head').innerHTML =
+    (HEAD.title ? '<b>'+escapeHtml(HEAD.title)+'</b>' : '') + (HEAD.frontier ? '  ·  '+escapeHtml(String(HEAD.frontier)) : '');
+
+function escapeHtml(s){ return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function trunc(s){ s=String(s); return s.length>52 ? s.slice(0,51)+'…' : s; }
+function isResolved(i){ const s=state[i]; return s.picks.length>0||s.skip||s.custom!=null||s.escalated||s.explain||s.ask; }
+function answerText(i){
+  const s=state[i], q=batch[i], parts=[];
+  if (s.picks.length) parts.push([...s.picks].sort((a,b)=>a-b).map(ci=>q.choices[ci].label).join(', '));
+  if (s.custom!=null) parts.push(s.custom);
+  if (parts.length) return parts.join('; ');
+  if (s.skip) return '(skipped)'; if (s.escalated) return '(escalated)';
+  if (s.explain) return '(explain)'; if (s.ask) return '(ask)'; return '';
+}
+function chainDepth(i){ let d=1, p=batch[i].parent; while(p!=null && byId.has(p)){ d++; p=batch[byId.get(p)].parent; } return d; }
+
+// --- the list + the window ------------------------------------------------------------------
+// eligible = seed, or parent answered (and neither self nor parent pruned). Answered questions stay eligible forever (retrievable).
+function eligible(i){
+  if (state[i].pruned) return false;
+  const p=batch[i].parent;
+  if (p==null) return true;
+  const pi=byId.get(p);
+  return pi!=null && !state[pi].pruned && isResolved(pi);
+}
+// order = the full scrollable interview list (every eligible question, answered + open), in insertion order.
+function order(){ const out=[]; batch.forEach((q,i)=>{ if(eligible(i)) out.push(i); }); return out; }
+// hopper = reserve: children of an unanswered parent, still hidden off the list.
+function hopper(){ return batch.filter((q,i)=>!state[i].pruned && !eligible(i) && !isResolved(i)).length; }
+
+// --- run-ahead generation + reconcile, idempotent, called every render ----------------------
+function advanceDepth(){
+  const ord=order();
+  const focusBi = ord.length ? ord[Math.min(focus, ord.length-1)] : -1;
+  batch.forEach((q,i)=>{
+    if (state[i].pruned || !isResolved(i) || i===focusBi) return;   // only for resolved cards the user has moved off
+    if (!state[i].genFired) genChildren(i);                          // deepen into the reserve
+    if (!state[i].shapeFired) updateShape(i);                        // fold this answer into the shape doc (only the section it touches)
+  });
+  maybeReconcile(ord);
+}
+function generatingCount(ord){
+  return ord.filter(bi=>state[bi].genFired && !batch.some(c=>c.parent===batch[bi].id)).length;
+}
+
+// --- sonnet reconcile: prune redundant/weak + rewrite weak wording ---------------------------
+// runs automatically every WIDTH answers (maybeReconcile) OR on demand when the human presses r (runReconcile).
+function maybeReconcile(ord){
+  const answered = ord.filter(isResolved).length;
+  if (reconciling || answered - lastReconcileAt < WIDTH) return;
+  runReconcile();
+}
+function runReconcile(){
+  if (reconciling) return;
+  const ord = order();
+  lastReconcileAt = ord.filter(isResolved).length;
+  reconciling = true;
+  const open=[];   // reconcile judges the OPEN set against the SHAPE DOC — no transcript sent
+  batch.forEach((q,i)=>{ if(!state[i].pruned && !isResolved(i)) open.push({ id:q.id, q:q.q, depth:chainDepth(i) }); });
+  fetch('/reconcile',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ open, sections:docSections })})
+    .then(r=>r.json()).then(applyReconcile).catch(()=>{})
+    .finally(()=>{ reconciling=false; render(); });
+}
+function applyReconcile(res){
+  if (!res) return;
+  (res.drop||[]).forEach(id=>{
+    if (id===focusId) return;                                          // never yank the card under the cursor
+    if (!byId.has(id)) return; const i=byId.get(id);
+    if (!isResolved(i)) state[i].pruned=true;                          // soft-delete; answered questions are untouchable, pruned stay in the depth-view
+  });
+  (res.rewrite||[]).forEach(rw=>{
+    if (!rw || !byId.has(rw.id)) return; const i=byId.get(rw.id);
+    if (isResolved(i)) return;
+    if (rw.q) batch[i].q = rw.q;
+    if (Array.isArray(rw.choices) && rw.choices.length) batch[i].choices = rw.choices;
+  });
+  applyServerSections(res.sections);                             // reconcile may polish sections — merge by key, flag changes
+  if (Array.isArray(res.conflicts)) conflicts = res.conflicts;   // contradictions flagged for the human
+}
+
+function render(){
+  advanceDepth();
+  const ord = order();
+  if (focusId!=null){ const fi=ord.findIndex(bi=>batch[bi].id===focusId); if(fi>=0) focus=fi; }
+  if (focus>=ord.length) focus=Math.max(0,ord.length-1);
+  if (focus<0) focus=0;
+  focusId = ord.length ? batch[ord[focus]].id : null;
+
+  const root=document.getElementById('list');
+  if (debugView){ renderDebug(root); paintFooter(ord); return; }
+  // render the WHOLE eligible list; the .cards pane is the window and native smooth-scroll slides answered cards out of view.
+  root.innerHTML='';
+  if (conflicts.length){   // contradictions flagged by reconcile — a banner above the list
+    const b=document.createElement('div'); b.className='conflicts';
+    b.innerHTML='<b>⚠ possible contradictions</b><br>'+conflicts.map(c=>escapeHtml(c.note||((c.a||'')+' vs '+(c.b||'')))).join('<br>');
+    root.appendChild(b);
+  }
+  let focusEl=null;
+  ord.forEach((bi,pos)=>{
+    const q=batch[bi], s=state[bi], resolved=isResolved(bi);
+    const collapsed=pos!==focus, isChild=q.parent!=null;
+    const card=document.createElement('div');
+    card.className='card'+(pos===focus?' focus':'')+(collapsed?' collapsed':'')+(isChild?' child':'')+(resolved?' answered':'');
+    let h='';
+    if (isChild && byId.has(q.parent)){ const pj=byId.get(q.parent); const pa=answerText(pj);
+      h+='<div class="crumb">↳ '+escapeHtml(trunc(batch[pj].q))
+        +(pa?' <span style="color:var(--pick)">→ '+escapeHtml(trunc(pa))+'</span>':'')+'</div>'; }
+    const kids=batch.some(c=>c.parent===q.id);
+    let mk='';
+    if (s.terminal) mk='<span class="mk dim">⌁ end of thread</span>';
+    else if (resolved && s.genFired && !kids) mk='<span class="mk">⧗ deeper questions incoming…</span>';
+    else if (resolved && !s.genFired) mk='<span class="mk dim">move on to unfold deeper</span>';
+    else if (!resolved) mk='<span class="mk dim">answer to unfold deeper</span>';
+    h+='<div class="q"><span class="qnum">Q'+(pos+1)+'</span> '+escapeHtml(q.q)+' '+mk+'</div>';
+    if (pos===focus) q.choices.forEach((c,ci)=>{
+      const sel=s.picks.includes(ci)?' sel':'';
+      h+='<div class="choice'+sel+'"><span class="n">'+(ci+1)+'</span><span class="body">'+escapeHtml(c.label)
+        +(c.what_changes?'<div class="cons">'+escapeHtml(c.what_changes)+'</div>':'')+'</span></div>';
+    });
+    h+='<div class="state '+stateClass(s)+'">'+stateLabel(s)+'</div>';
+    card.innerHTML=h; root.appendChild(card);
+    if (pos===focus) focusEl=card;
+  });
+  // scroll ONLY when the focus actually moved — leave the user's manual scroll-up-to-retrieve untouched (no yank-back on poll ticks)
+  if (focusId!==lastScrolledId){
+    lastScrolledId=focusId;
+    if (focusEl && focusEl.scrollIntoView) focusEl.scrollIntoView({behavior:'smooth',block:'nearest'});
+  }
+  paintFooter(ord);
+}
+
+function paintFooter(ord){
+  const answered=ord.filter(isResolved).length;
+  const open=ord.length-answered;
+  const reserve=hopper();
+  const pruned=batch.filter((q,i)=>state[i].pruned).length;
+  const remaining=batch.filter((q,i)=>!state[i].pruned && !isResolved(i) && !state[i].terminal).length;
+  const pct=(answered+remaining)?Math.round(100*answered/(answered+remaining)):0;
+  const pb=document.getElementById('prog'); if (pb) pb.style.width=pct+'%';
+  let lead;
+  if (armed==='open') lead='<b style="color:var(--esc)">⏎ again to finish — '+open+' still open</b> · ';
+  else lead='<b>⏎</b> finish · ';
+  document.getElementById('count').innerHTML =
+    lead+'<b>'+pct+'%</b> shaped · <b>'+answered+'</b> answered · <b>'+open+'</b> open'
+    +(reserve?' · <span style="color:var(--reserve)">'+reserve+' reserve</span>':'')
+    +(pruned?' · <span style="color:var(--skip)">'+pruned+' pruned</span>':'')
+    +(reconciling?' · <b style="color:var(--custom)">⚙ reconciling…</b>':'')
+    +(generatingCount(ord)?' · <b style="color:var(--extend)">⧗ '+generatingCount(ord)+' deepening</b>':'')
+    +(conflicts.length?' · <b style="color:var(--esc)">⚠ '+conflicts.length+' conflict'+(conflicts.length>1?'s':'')+'</b>':'')
+    +(costInfo&&costInfo.usd?' · <span style="color:var(--dim)">$'+costInfo.usd.toFixed(3)+' · '+((costInfo.tin||0)+(costInfo.tout||0))+' tok · '+costInfo.calls+' calls</span>':'')
+    +(debugView?' · <b style="color:var(--focus)">DEPTH-VIEW (d exit · h '+(hideSubtree?'show all':'hide subtree')+')</b>':'');
+}
+function refreshFooter(){ paintFooter(order()); }
+
+function renderDebug(root){
+  // hide-subtree: when on, show only the focused node + its DIRECT children (the options directly related to it),
+  // hiding deeper descendants and unrelated branches so a deep tree stays legible. Falls back to full dump if no focus.
+  const focusBi = (focusId!=null && byId.has(focusId)) ? byId.get(focusId) : -1;
+  const visible = i => !hideSubtree || focusBi<0 || i===focusBi || batch[i].parent===focusId;
+  const rows=batch.map((q,i)=>{
+    if (!visible(i)) return '';
+    const d=chainDepth(i), s=state[i];
+    let tag, col;
+    if (s.pruned){ tag='pruned'; col='#7f8794'; }
+    else if (s.terminal && !isResolved(i)){ tag='end'; col='#8a92a3'; }
+    else if (isResolved(i)){ tag='answered'; col='#6ee7a8'; }
+    else if (eligible(i)){ tag='open'; col='#e2b341'; }
+    else { tag='reserve'; col='#8ab4ff'; }
+    const ans=isResolved(i)?' <span style="color:var(--pick)">→ '+escapeHtml(answerText(i))+'</span>':'';
+    const indent='&nbsp;&nbsp;&nbsp;&nbsp;'.repeat(Math.max(0,d-1));
+    return '<div class="row'+(s.pruned?' pruned':'')+'"><span class="tag" style="background:'+col+'">'+tag+'</span>'
+      +'<span style="color:#8a92a3">d'+d+'</span> '+indent+escapeHtml(q.q)+ans+'</div>';
+  }).join('');
+  const hint = (hideSubtree && focusBi>=0)
+    ? '<div class="row" style="opacity:.6">— hide-subtree ON · '+escapeHtml(trunc(batch[focusBi].q))+' + direct options (h to show all) —</div>'
+    : '';
+  root.innerHTML='<div class="dbg">'+hint+rows+'</div>';
+}
+
+function stateClass(s){ if(s.escalated)return'esc'; if(s.explain)return'explain'; if(s.ask)return'ask'; if(s.picks.length)return'pick'; if(s.custom!=null)return'custom'; if(s.skip)return'skip'; return''; }
+function stateLabel(s){
+  if(s.escalated)return'▸ escalated to Workshop'; if(s.explain)return'⬡ explain requested → agent will elaborate';
+  if(s.ask)return'⇆ ask requested → agent will open Q&A';
+  if(s.picks.length || s.custom!=null){ const parts=[];
+    if(s.picks.length) parts.push('✓ '+[...s.picks].sort((a,b)=>a-b).map(i=>i+1).join(', '));
+    if(s.custom!=null) parts.push('✎ '+escapeHtml(s.custom));
+    return parts.join('  ·  '); }
+  if(s.skip)return'⤫ skipped'; return'';
+}
+function clearAll(s){ s.picks=[]; s.skip=false; s.custom=null; s.escalated=false; s.explain=false; s.ask=false; }
+function clearAlt(s){ s.skip=false; s.escalated=false; s.explain=false; s.ask=false; }
+
+document.addEventListener('keydown', (e)=>{
+  const k=e.key;
+  if (k==='d'){ debugView=!debugView; render(); e.preventDefault(); return; }
+  if (k==='h' && debugView){ hideSubtree=!hideSubtree; render(); e.preventDefault(); return; }   // collapse to focused node + direct options
+  if (debugView) return;                                    // depth-view is read-only (except d, h)
+  if (k!=='Enter') armed=false;
+  if (k==='Enter'){ onEnter(); e.preventDefault(); return; }
+  const ord=order();
+  if (k==='ArrowDown'){ focus=Math.min(ord.length-1,focus+1); focusId=ord[focus]!=null?batch[ord[focus]].id:focusId; render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ focus=Math.max(0,focus-1); focusId=ord[focus]!=null?batch[ord[focus]].id:focusId; render(); e.preventDefault(); return; }
+  if (!ord.length) return;
+  const bi=ord[focus], s=state[bi];
+  if (k>='1' && k<='5'){
+    const ci=Number(k)-1;
+    if (ci<batch[bi].choices.length){ clearAlt(s); const at=s.picks.indexOf(ci); if(at>=0)s.picks.splice(at,1); else s.picks.push(ci); render(); }
+    return;
+  }
+  if (k==='x'){ genChildren(bi,true); render(); return; }        // force-deepen this card now — overrides the depth cap
+  if (k==='r'){ runReconcile(); render(); return; }              // manual reconcile: prune/rewrite the open set now
+  if (k==='v'){ const t=window.prompt('Veto this question — one-line reason (steers future generation away from it):\n\n'+batch[bi].q, ''); if(t!=null && t.trim()){ vetoes.push({q:batch[bi].q, reason:t.trim()}); state[bi].pruned=true; render(); } return; }
+  if (k==='s'){ const on=s.skip;      clearAll(s); s.skip=!on;      render(); return; }
+  if (k==='e'){ const on=s.escalated; clearAll(s); s.escalated=!on; render(); return; }
+  if (k==='?'){ const on=s.explain;   clearAll(s); s.explain=!on;   render(); return; }
+  if (k==='a'){ const on=s.ask;       clearAll(s); s.ask=!on;       render(); return; }
+  if (k==='c'){ const t=window.prompt('Custom answer (adds to any numbers you picked) for:\n\n'+batch[bi].q, s.custom||''); if(t!=null){ clearAlt(s); s.custom=t.trim()||null; render(); } return; }
+});
+
+// generate the children of question bi into the hidden DEPTH reserve (POST /flush → server spawns claude -p → /poll)
+// force=true (the human pressed x) overrides both the depth cap AND the min-context gate — an explicit request beats the auto stop.
+function genChildren(bi, force){
+  if (!force && chainDepth(bi) >= MAX_DEPTH){ state[bi].genFired=true; state[bi].terminal=true; return; }   // auto-stop at the cap
+  if (!force && order().filter(isResolved).length < MIN_CTX) return;   // hold generation until the frame is set — retry (don't set genFired)
+  state[bi].genFired=true;
+  if (force) state[bi].terminal=false;
+  fetch('/flush',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ shapeDoc:docSections, existing:openAvoid(), vetoes:vetoList(),   // shape doc = compressed context; avoid = OPEN questions only (not the whole tree)
+      extended:[{ id:batch[bi].id, q:batch[bi].q, answer:answerText(bi), depth:chainDepth(bi), force:!!force }] })}).catch(()=>{});
+}
+function vetoList(){ return vetoes.map(v=>`${v.q} → ${v.reason}`); }
+function openAvoid(){ const out=[]; order().forEach(i=>{ if(!isResolved(i)) out.push(batch[i].q); }); return out; }   // dedup backstop: only the still-open questions
+
+// incremental shape-doc update: after an answer, rewrite only the section(s) it touches (cheap — keeps gen's context fresh)
+function updateShape(bi){
+  state[bi].shapeFired=true;
+  if (!docSections.length) return;
+  fetch('/shape',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ sections:docSections, q:batch[bi].q, answer:answerText(bi) })})
+    .then(r=>r.json()).then(res=>applyServerSections(res.sections)).catch(()=>{});
+}
+let lastSectionsJson='';
+function applyServerSections(sec){
+  if (!Array.isArray(sec) || !sec.length) return;
+  const j=JSON.stringify(sec); if (j===lastSectionsJson) return; lastSectionsJson=j;
+  const old={}; docSections.forEach(s=>old[s.key]=s.text||'');
+  docSections = sec.map(s=>({ key:s.key, title:s.title||s.key, text:s.text||'' }));
+  renderDoc(new Set(docSections.filter(s=>(s.text||'')!==(old[s.key]||'')).map(s=>s.key)));
+}
+
+function dispositions(){
+  return order().map(i=>{
+    const q=batch[i], s=state[i]; let o;
+    if (s.escalated) o={q:q.q,escalate:true};
+    else if (s.explain) o={q:q.q,explain:true};
+    else if (s.ask) o={q:q.q,ask:true};
+    else if (s.picks.length || s.custom!=null){ o={q:q.q,id:q.id};
+      if (s.picks.length){ const idx=[...s.picks].sort((a,b)=>a-b); o.picks=idx.map(ci=>q.choices[ci].label); o.pick_indices=idx; }
+      if (s.custom!=null) o.custom=s.custom; }
+    else o={q:q.q,skip:true};
+    return o;
+  });
+}
+
+function onEnter(){
+  const ord=order();
+  const open=ord.filter(i=>!isResolved(i)).length;
+  if (open>0 && armed!=='open'){ armed='open'; render(); return; }
+  fetch('/finish',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({ dispositions:dispositions(), frontier:{answered:ord.length-open,open,shown:ord.length,total:batch.length} })})
+    .then(()=>{ document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Finished — you can close this tab.</div>'; }).catch(()=>{});
+}
+
+// LIVE poll — generated children arrive and land in the DEPTH reserve (eligible=false until parent answered).
+function ingest(qs){
+  if (!qs || !qs.length) return;
+  qs.forEach(nq=>{
+    if (nq.id!=null && byId.has(nq.id)) return;
+    const text=nq.q||nq.question||'(no text)';
+    const nk=normQ(text);
+    if (nk && seenNorm.has(nk)) return;
+    seenNorm.add(nk);
+    const q={ id:nq.id!=null?nq.id:'g'+batch.length, parent:nq.parent!=null?nq.parent:null,
+              q:text,
+              choices:Array.isArray(nq.choices)&&nq.choices.length?nq.choices:[{label:'Yes'},{label:'No'}] };
+    byId.set(q.id, batch.length);
+    batch.push(q); state.push(newState());
+  });
+  render();
+}
+setInterval(()=>{
+  fetch('/poll').then(r=>r.json()).then(d=>ingest(d.questions)).catch(()=>{});
+  fetch('/cost').then(r=>r.json()).then(c=>{ costInfo=c; refreshFooter(); }).catch(()=>{});
+}, 1000);
+
+render();
+</script>
+</body>
+</html>

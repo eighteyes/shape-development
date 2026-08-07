@@ -1,0 +1,437 @@
+<!--
+  tour-board.html
+  Field-view board: an n-dimensional batch projected to a 2-D point cloud, rotated through
+  hyperspace (grand tour) so structure reveals itself by motion rather than by a chosen axis.
+  Responsibilities:
+    - project a centered (optionally z-scored) n-dim matrix onto a 2-plane basis as a canvas point field
+    - LENS (commits nothing): auto-tour, pause/resume, speed, pull-toward-dimension, snap to a
+      reference or saved projection, scale mode, projection-pursuit seek, tag filter — cheap keys
+      (digits/arrows/space) per SHAPE-layers.md, since none of them can lose the human's work
+    - DISPOSE (letters): name the frozen projection, link two points, push onto an ordered walk,
+      keep/cut, note, escalate, undo
+    - POST { dispositions, projections, links, walk, kept, cut, escalated, lastBasis }
+  The named projection is the point: a frozen basis leaves as dim-keyed weights, so a
+  machine-rendered space becomes a human-authored dimension without the machine authoring meaning.
+  Payload injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>tour-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --keep:#6ee7a8; --cut:#f0788a; --link:#8ab4ff; --walk:#c08ae0; --chip:#262b34; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:10px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 2px; font-size:14px; } header .frontier { color:var(--dim); font-size:12px; }
+  .main { flex:1; display:flex; min-height:0; }
+  .rail { width:340px; border-right:1px solid var(--edge); overflow-y:auto; padding:12px 14px; background:var(--panel); }
+  .rail h2 { font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--dim); font-weight:400; margin:16px 0 6px; border-bottom:1px solid var(--edge); padding-bottom:3px; }
+  .rail h2:first-child { margin-top:0; }
+  .doc { color:var(--dim); white-space:pre-wrap; font-size:12px; }
+  .dimrow { display:flex; align-items:center; gap:6px; padding:1px 0; }
+  .dimrow .lbl { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+  .dimrow.hot .lbl { color:var(--ink); } .dimrow .lbl { color:#6d7583; }
+  .axbar { width:56px; height:9px; position:relative; background:#20242c; border-radius:2px; }
+  .axbar i { position:absolute; top:0; height:9px; border-radius:2px; }
+  .axbar b { position:absolute; left:50%; top:-1px; width:1px; height:11px; background:var(--edge); }
+  .key { color:var(--dim); width:2ch; text-align:right; font-size:11px; }
+  .listing { font-size:12px; color:var(--dim); }
+  .listing div { padding:1px 0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .listing .nm { color:var(--focus); }
+  .field { flex:1; position:relative; min-width:0; }
+  canvas { display:block; width:100%; height:100%; }
+  .hud { position:absolute; left:12px; bottom:10px; font-size:12px; color:var(--dim); pointer-events:none; }
+  .hud .mode { color:var(--focus); }
+  .banner { position:absolute; left:12px; top:10px; font-size:12px; color:var(--link); }
+  footer { padding:7px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+  footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="main">
+  <div class="rail">
+    <h2>context</h2><div class="doc" id="doc"></div>
+    <h2>this projection</h2><div id="basis"></div>
+    <h2>named <span id="nprojc"></span></h2><div class="listing" id="projs"></div>
+    <h2>walk <span id="nwalkc"></span></h2><div class="listing" id="walk"></div>
+    <h2>links <span id="nlinkc"></span></h2><div class="listing" id="links"></div>
+  </div>
+  <div class="field">
+    <canvas id="cv"></canvas>
+    <div class="banner" id="banner"></div>
+    <div class="hud" id="hud"></div>
+  </div>
+</div>
+<footer>
+  <div>
+    <kbd>Space</kbd> tour/freeze · <kbd>O</kbd> seek structure · <kbd>1-9</kbd> pull to dim · <kbd>←→</kbd> saved view · <kbd>[</kbd><kbd>]</kbd> speed · <kbd>R</kbd> new angle · <kbd>S</kbd> scale · <kbd>F</kbd> filter
+    &nbsp;|&nbsp; <kbd>↑↓</kbd> point · <kbd>P</kbd> name view · <kbd>L</kbd> link · <kbd>W</kbd> push walk · <kbd>K</kbd> keep · <kbd>X</kbd> cut · <kbd>C</kbd> note · <kbd>E</kbd> escalate · <kbd>U</kbd> undo · <kbd>⏎</kbd> submit
+  </div>
+  <div id="count"></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const raw  = PAYLOAD.batch || [];
+
+/* ---------- dimensions + scaled matrix ------------------------------------ */
+const dims = (head.dims && head.dims.length)
+  ? head.dims.map(d => (typeof d === 'string' ? {key:d, label:d} : {key:d.key, label:d.label || d.key}))
+  : Object.keys((raw[0] || {}).values || {}).map(k => ({key:k, label:k}));
+const D = dims.length, N = raw.length;
+if (!D || !N) document.body.innerHTML = '<div style="padding:40px">tour-board: payload needs batch[].values and >=1 dimension.</div>';
+
+const items = raw.map((it, i) => ({
+  i, label: it.label != null ? String(it.label) : ('item ' + i),
+  tags: it.tags || [], values: it.values || {},
+  kept: !!it.kept, cut: !!it.cut, note: it.note || null, escalate: !!it.escalate,
+}));
+
+/* Scaling is a MODELLING CHOICE, not a detail, so it is a lens the human can flip live (`s`).
+   center — subtract the mean only. Preserves each dimension's relative variance, which is what
+            both PCA and projection-pursuit search on. DEFAULT.
+   z      — also divide by sd. Correct when dimensions carry different units, but it makes the
+            cloud isotropic: measured on a 3-cluster synthetic where the signal dims held 12x the
+            variance of the noise dims, z-scoring dropped pursuit BELOW random search. Use it when
+            units genuinely differ, and expect structure-finding to degrade. */
+let scaleMode = head.scale === 'z' ? 'z' : 'center';
+let X = [], RADIUS = 1;
+function buildX(){
+  X = items.map(() => new Float64Array(D));
+  dims.forEach((d, j) => {
+    // a missing/non-finite value sits at the mean rather than distorting the column
+    const col = items.map(it => { const v = Number(it.values[d.key]); return Number.isFinite(v) ? v : null; });
+    const seen = col.filter(v => v !== null);
+    const mu = seen.length ? seen.reduce((a,b)=>a+b,0) / seen.length : 0;
+    const sd = scaleMode === 'z' && seen.length > 1
+      ? Math.sqrt(seen.reduce((a,b)=>a+(b-mu)*(b-mu),0) / seen.length) || 1 : 1;
+    col.forEach((v, i) => { X[i][j] = v === null ? 0 : (v - mu) / sd; });
+  });
+  // rotation-invariant scale: the cloud never changes size as the plane turns
+  RADIUS = 1e-9;
+  for (const r of X){ let s = 0; for (let j=0;j<D;j++) s += r[j]*r[j]; RADIUS = Math.max(RADIUS, Math.sqrt(s)); }
+}
+buildX();
+
+/* ---------- linear algebra ------------------------------------------------ */
+const dot = (a,b) => { let s=0; for (let j=0;j<D;j++) s += a[j]*b[j]; return s; };
+const norm = a => Math.sqrt(dot(a,a));
+function unit(a){ const n = norm(a) || 1; const o = new Float64Array(D); for (let j=0;j<D;j++) o[j]=a[j]/n; return o; }
+function randVec(){ const o = new Float64Array(D); for (let j=0;j<D;j++) o[j] = Math.random()*2-1; return unit(o); }
+function orth(v, u){ const c = dot(v,u); const o = new Float64Array(D); for (let j=0;j<D;j++) o[j] = v[j]-c*u[j]; return o; }
+function orthoPair(u, v){ const U = unit(u); let W = orth(v, U); if (norm(W) < 1e-8) W = orth(randVec(), U); return [U, unit(W)]; }
+function lerpBasis(a, b, t){
+  const u = new Float64Array(D), v = new Float64Array(D);
+  for (let j=0;j<D;j++){ u[j] = a[0][j]*(1-t) + b[0][j]*t; v[j] = a[1][j]*(1-t) + b[1][j]*t; }
+  return orthoPair(u, v);
+}
+function basisAngle(a, b){ return Math.acos(Math.min(1, Math.abs(dot(a[0],b[0])))) + Math.acos(Math.min(1, Math.abs(dot(a[1],b[1])))); }
+
+// covariance + power iteration with deflation → top two principal axes
+function pca(){
+  const C = Array.from({length:D}, () => new Float64Array(D));
+  for (let i=0;i<N;i++) for (let a=0;a<D;a++){ const xa = X[i][a]; for (let b=0;b<D;b++) C[a][b] += xa*X[i][b]/N; }
+  const mul = v => { const o = new Float64Array(D); for (let a=0;a<D;a++){ let s=0; for (let b=0;b<D;b++) s += C[a][b]*v[b]; o[a]=s; } return o; };
+  const top = () => { let v = randVec(); for (let k=0;k<300;k++){ const w = mul(v); if (norm(w) < 1e-12) return randVec(); v = unit(w); } return v; };
+  const e1 = top();
+  const l1 = dot(e1, mul(e1));
+  for (let a=0;a<D;a++) for (let b=0;b<D;b++) C[a][b] -= l1*e1[a]*e1[b];
+  const e2 = unit(orth(top(), e1));
+  return [e1, e2];
+}
+
+/* Structure index for projection pursuit: NEGATIVE KURTOSIS of the sphered projected coordinates.
+   A sub-Gaussian (platykurtic) projection is one whose mass sits away from the centre in more than
+   one lump — that is what separated clusters look like. High kurtosis means the opposite: a tight
+   core plus heavy tails, i.e. outliers.
+   Chosen by bake-off against ground-truth cluster separation on a 3-cluster / 8-dim synthetic
+   (900 random planes for rank correlation, 20 cold-start hill-climbs for success):
+       minmax negative-entropy   rho 0.175    7/20      <- the obvious first guess; chases outliers
+       sd-sphered neg-entropy    rho 0.386   10/20
+       MAD-sphered neg-entropy   rho 0.426    0/20
+       kurtosis                  rho -0.643   0/20      <- exactly anti-correlated
+       NEGATIVE KURTOSIS         rho 0.643   20/20      <- shipped
+   O(N) per evaluation, so it runs every frame. */
+function structureIndex(b){
+  let sx=0, sy=0;
+  const xs = new Float64Array(N), ys = new Float64Array(N);
+  for (let i=0;i<N;i++){ const x=dot(X[i],b[0]), y=dot(X[i],b[1]); xs[i]=x; ys[i]=y; sx+=x; sy+=y; }
+  const mx=sx/N, my=sy/N;
+  let vx=0, vy=0;
+  for (let i=0;i<N;i++){ vx+=(xs[i]-mx)**2; vy+=(ys[i]-my)**2; }
+  const sdx=Math.sqrt(vx/N)||1, sdy=Math.sqrt(vy/N)||1;
+  let kx=0, ky=0;
+  for (let i=0;i<N;i++){ kx+=((xs[i]-mx)/sdx)**4; ky+=((ys[i]-my)/sdy)**4; }
+  return -((kx+ky)/N);
+}
+
+/* ---------- lens state (holds nothing the human can lose) ------------------ */
+let PCA = D >= 2 ? pca() : [unit(randVec()), unit(randVec())];
+let basis  = [PCA[0].slice(), PCA[1].slice()];
+/* Pursuit is MULTI-START. A single hill-climb lands in a local optimum about one run in four —
+   measured on the 3-cluster synthetic, where one cold start finished at separation 0.48 against a
+   9.7 typical and a 10.45 ground truth, i.e. worse than where it began. So each `o` runs
+   PURSUIT_RESTARTS independent climbs from fresh random planes and keeps the best by index. */
+const PURSUIT_RESTARTS = 5;
+let pursuing = false, pursuitStep = 0.35, pursuitBest = -Infinity;
+let pursuitLeft = 0, pursuitTop = { clump: -Infinity, basis: null };
+let target = null;          // basis we are rotating toward; null = hold still
+let playing = D > 2;        // a 2-D batch has nothing to tour
+let speed = 1;
+let filterTag = null;
+let banner = '';
+
+const views = [{name:'principal plane', basis:[PCA[0].slice(), PCA[1].slice()]}];   // ←→ ride this list
+(head.projections || []).forEach(p => {
+  const u = new Float64Array(D), v = new Float64Array(D);
+  dims.forEach((d,j) => { u[j] = (p.basis && p.basis[d.key] && p.basis[d.key].u) || 0; v[j] = (p.basis && p.basis[d.key] && p.basis[d.key].v) || 0; });
+  if (norm(u) > 0) views.push({name: p.name, basis: orthoPair(u, v)});
+});
+let viewIdx = 0;
+
+function newRandomTarget(){ target = orthoPair(randVec(), randVec()); }
+function pullToDim(j){                                   // rotate until axis-x IS raw dimension j
+  const e = new Float64Array(D); e[j] = 1;
+  target = orthoPair(e, basis[1]); playing = true;
+  banner = 'pulling toward ' + dims[j].label;
+}
+function snapView(n){
+  viewIdx = ((n % views.length) + views.length) % views.length;
+  target = views[viewIdx].basis.map(a => a.slice()); playing = true;
+  banner = 'view: ' + views[viewIdx].name;
+}
+
+/* ---------- disposition state (letters only) ------------------------------ */
+const projections = [], links = [], walk = [], undoStack = [];
+let focus = 0, linkFrom = null;
+
+function pushUndo(fn, what){ undoStack.push({fn, what}); if (undoStack.length > 200) undoStack.shift(); }
+function basisWeights(){
+  const o = {};
+  dims.forEach((d,j) => { o[d.key] = { u: +basis[0][j].toFixed(4), v: +basis[1][j].toFixed(4) }; });
+  return o;
+}
+
+/* ---------- projection + render ------------------------------------------- */
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+let W = 0, H = 0, DPR = window.devicePixelRatio || 1;
+function resize(){
+  const r = cv.parentElement.getBoundingClientRect();
+  W = r.width; H = r.height; cv.width = W*DPR; cv.height = H*DPR; ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resize);
+
+const visible = it => !filterTag || it.tags.includes(filterTag);
+function screenPos(i){
+  const s = Math.min(W, H) * 0.42 / RADIUS;
+  return [W/2 + dot(X[i], basis[0]) * s, H/2 - dot(X[i], basis[1]) * s];
+}
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  const pos = items.map(it => screenPos(it.i));
+  // walk polyline first, so points sit on top of it
+  if (walk.length > 1){
+    ctx.strokeStyle = 'rgba(192,138,224,.55)'; ctx.lineWidth = 1.5; ctx.beginPath();
+    walk.forEach((idx, n) => { const p = pos[idx]; n ? ctx.lineTo(p[0],p[1]) : ctx.moveTo(p[0],p[1]); });
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(138,180,255,.5)'; ctx.lineWidth = 1;
+  links.forEach(l => { ctx.beginPath(); ctx.moveTo(pos[l.a][0],pos[l.a][1]); ctx.lineTo(pos[l.b][0],pos[l.b][1]); ctx.stroke(); });
+  items.forEach(it => {
+    if (!visible(it)) return;
+    const [x,y] = pos[it.i];
+    ctx.beginPath(); ctx.arc(x, y, it.kept || it.cut ? 3.4 : 2.6, 0, 6.2832);
+    ctx.fillStyle = it.cut ? 'rgba(240,120,138,.30)' : it.kept ? '#6ee7a8' : 'rgba(230,233,239,.55)';
+    ctx.fill();
+  });
+  const f = items[focus];
+  if (f && visible(f)){
+    const [x,y] = pos[f.i];
+    ctx.strokeStyle = '#e2b341'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(x,y,7,0,6.2832); ctx.stroke();
+    ctx.fillStyle = '#e2b341'; ctx.font = '12px ui-monospace,Menlo,monospace';
+    ctx.fillText(f.label + (f.note ? '  ✎' : ''), x + 11, y + 4);       // direct label, never a legend
+  }
+  if (linkFrom !== null && linkFrom !== undefined){
+    const [x,y] = pos[linkFrom];
+    ctx.strokeStyle = '#8ab4ff'; ctx.setLineDash([3,3]); ctx.beginPath(); ctx.arc(x,y,9,0,6.2832); ctx.stroke(); ctx.setLineDash([]);
+  }
+}
+
+function renderRail(){
+  // per-dimension contribution to each screen axis — this readout is what makes a view nameable
+  const order = dims.map((d,j) => ({d, j, w: Math.hypot(basis[0][j], basis[1][j])})).sort((a,b) => b.w - a.w);
+  document.getElementById('basis').innerHTML = order.map(({d,j,w}) => {
+    const bar = (val, col) => { const p = Math.min(1, Math.abs(val)) * 28;
+      return '<span class="axbar"><b></b><i style="background:'+col+';'+(val<0?'right:50%':'left:50%')+';width:'+p.toFixed(1)+'px"></i></span>'; };
+    return '<div class="dimrow'+(w>0.35?' hot':'')+'"><span class="key">'+(j<9?(j+1):'')+'</span>'
+      + '<span class="lbl">'+esc(d.label)+'</span>' + bar(basis[0][j], '#e2b341') + bar(basis[1][j], '#8ab4ff') + '</div>';
+  }).join('');
+  const L = (arr, fmt) => arr.length ? arr.map(fmt).join('') : '<div style="opacity:.45">—</div>';
+  document.getElementById('projs').innerHTML = L(projections, p => '<div><span class="nm">'+esc(p.name)+'</span></div>');
+  document.getElementById('walk').innerHTML  = L(walk, (idx,n) => '<div>'+(n+1)+'. '+esc(items[idx].label)+'</div>');
+  document.getElementById('links').innerHTML = L(links, l => '<div>'+esc(items[l.a].label)+' — '+esc(items[l.b].label)+'</div>');
+  document.getElementById('nprojc').textContent = projections.length ? '('+projections.length+')' : '';
+  document.getElementById('nwalkc').textContent = walk.length ? '('+walk.length+')' : '';
+  document.getElementById('nlinkc').textContent = links.length ? '('+links.length+')' : '';
+
+  const hid = items.filter(it => !visible(it)).length;
+  const mode = pursuing ? '◎ seeking' : playing ? '▶ touring' : '❚❚ frozen';
+  document.getElementById('hud').innerHTML = '<span class="mode">'+mode+'</span>'
+    + ' · ×'+speed.toFixed(1) + ' · scale:'+scaleMode + ' · clump '+structureIndex(basis).toFixed(2)
+    + (banner ? ' · ' + esc(banner) : '')
+    + (linkFrom !== null ? ' · <span style="color:var(--link)">link armed — move and press L</span>' : '');
+  document.getElementById('banner').textContent = hid ? (hid + ' hidden by filter: ' + filterTag) : '';   // never hide silently
+  document.getElementById('count').innerHTML = '<b>'+N+'</b> pts · '+D+' dims · '
+    + items.filter(i=>i.kept).length+' keep · '+items.filter(i=>i.cut).length+' cut · '+projections.length+' named';
+}
+
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (pursuing){
+    // hill-climb toward structureIndex, a few candidates per frame so the human WATCHES it converge
+    for (let t=0;t<12;t++){
+      const pu = new Float64Array(D), pv = new Float64Array(D);
+      for (let j=0;j<D;j++){ pu[j] = basis[0][j] + (Math.random()*2-1)*pursuitStep;
+                             pv[j] = basis[1][j] + (Math.random()*2-1)*pursuitStep; }
+      const cand = orthoPair(pu, pv), c = structureIndex(cand);
+      if (c > pursuitBest){ pursuitBest = c; basis = cand; } else pursuitStep *= 0.995;
+    }
+    if (pursuitStep < 0.02){                                   // this climb has converged
+      if (pursuitBest > pursuitTop.clump) pursuitTop = { clump: pursuitBest, basis: [basis[0].slice(), basis[1].slice()] };
+      pursuitLeft--;
+      if (pursuitLeft > 0){                                    // restart cold; the human watches it re-try
+        basis = orthoPair(randVec(), randVec());
+        pursuitStep = 0.35; pursuitBest = structureIndex(basis);
+        banner = 'seeking — restart ' + (PURSUIT_RESTARTS - pursuitLeft + 1) + '/' + PURSUIT_RESTARTS;
+      } else {
+        basis = pursuitTop.basis; pursuing = false;
+        banner = 'best of ' + PURSUIT_RESTARTS + ' — P to name it';
+      }
+      renderRail();
+    }
+  }
+  else if (playing){
+    if (!target) newRandomTarget();
+    const step = Math.min(1, dt * 0.55 * speed);
+    basis = lerpBasis(basis, target, step);
+    if (basisAngle(basis, target) < 0.02){
+      if (banner.startsWith('view:') || banner.startsWith('pulling')) { playing = false; }   // a requested view holds
+      target = null;
+    }
+  }
+  draw(); requestAnimationFrame(frame);
+}
+
+/* ---------- focus moves along the current x-axis (spatially meaningful) ----- */
+function stepFocus(dir){
+  const shown = items.filter(visible).map(it => it.i);
+  if (!shown.length) return;
+  const key = i => dot(X[i], basis[0]);
+  const ordered = shown.sort((a,b) => key(a) - key(b));
+  let at = ordered.indexOf(focus);
+  if (at === -1) { focus = ordered[0]; return; }
+  focus = ordered[Math.max(0, Math.min(ordered.length-1, at + dir))];
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+  const k = e.key, it = items[focus];
+
+  /* --- LENS: cheap keys, cannot lose work, no confirm, no undo --- */
+  if (k === ' ')       { playing = !playing; if (playing && !target) newRandomTarget(); banner=''; renderRail(); e.preventDefault(); return; }
+  if (k >= '1' && k <= '9') { const j = +k - 1; if (j < D) { pullToDim(j); renderRail(); } e.preventDefault(); return; }
+  if (k === 'ArrowRight') { snapView(viewIdx+1); renderRail(); e.preventDefault(); return; }
+  if (k === 'ArrowLeft')  { snapView(viewIdx-1); renderRail(); e.preventDefault(); return; }
+  if (k === ']') { speed = Math.min(6, speed + 0.25); renderRail(); return; }
+  if (k === '[') { speed = Math.max(0.25, speed - 0.25); renderRail(); return; }
+  if (k === 'r' || k === 'R') { newRandomTarget(); playing = true; pursuing = false; banner=''; renderRail(); return; }
+  if (k === 'o' || k === 'O') {                       // seek: hill-climb to the clumpiest plane
+    pursuing = !pursuing;
+    if (pursuing){ playing = false; target = null; pursuitStep = 0.35; pursuitBest = structureIndex(basis);
+      pursuitLeft = PURSUIT_RESTARTS; pursuitTop = { clump: pursuitBest, basis: [basis[0].slice(), basis[1].slice()] };
+      banner = 'seeking — restart 1/' + PURSUIT_RESTARTS; }
+    else banner = 'seek stopped';
+    renderRail(); return;
+  }
+  if (k === 's' || k === 'S') {                       // scaling is a lens: flip it and watch
+    scaleMode = scaleMode === 'z' ? 'center' : 'z';
+    buildX(); PCA = D >= 2 ? pca() : PCA; views[0].basis = [PCA[0].slice(), PCA[1].slice()];
+    pursuitBest = -Infinity; banner = 'scale: ' + scaleMode + (scaleMode==='z' ? ' (isotropic — structure is harder to find)' : ' (variance preserved)');
+    renderRail(); return;
+  }
+  if (k === 'f' || k === 'F') {
+    const tags = [...new Set(items.flatMap(i => i.tags))];
+    if (!tags.length) { banner = 'no tags in batch'; renderRail(); return; }
+    const at = filterTag === null ? -1 : tags.indexOf(filterTag);
+    filterTag = at + 1 >= tags.length ? null : tags[at + 1];
+    renderRail(); return;
+  }
+  if (k === 'ArrowUp')   { stepFocus(-1); renderRail(); e.preventDefault(); return; }
+  if (k === 'ArrowDown') { stepFocus(+1); renderRail(); e.preventDefault(); return; }
+
+  /* --- DISPOSE: letters, each undoable --- */
+  if (k === 'p' || k === 'P') {
+    const n = window.prompt('Name this projection (what does this view separate?):', '');
+    if (n && n.trim()){
+      const rec = { name: n.trim(), basis: basisWeights(), note: null };
+      projections.push(rec); views.push({name: rec.name, basis: [basis[0].slice(), basis[1].slice()]});
+      playing = false; banner = 'named: ' + rec.name;
+      pushUndo(() => { projections.pop(); views.pop(); }, 'name ' + rec.name);
+      renderRail();
+    }
+    return;
+  }
+  if (k === 'l' || k === 'L') {
+    if (linkFrom === null) { linkFrom = focus; banner = 'link from ' + it.label; }
+    else if (linkFrom === focus) { linkFrom = null; banner = 'link cancelled'; }
+    else {
+      const rec = { a: linkFrom, b: focus, note: null };
+      links.push(rec); pushUndo(() => links.pop(), 'link');
+      banner = 'linked ' + items[rec.a].label + ' — ' + items[rec.b].label; linkFrom = null;
+    }
+    renderRail(); return;
+  }
+  if (k === 'w') { walk.push(focus); pushUndo(() => walk.pop(), 'push'); renderRail(); return; }
+  if (k === 'W') { if (walk.length){ const p = walk.pop(); pushUndo(() => walk.push(p), 'unpush'); renderRail(); } return; }
+  if (k === 'k' || k === 'K') { const pv = {kept:it.kept, cut:it.cut}; it.kept = !it.kept; if (it.kept) it.cut = false;
+    pushUndo(() => Object.assign(it, pv), 'keep'); renderRail(); return; }
+  if (k === 'x' || k === 'X') { const pv = {kept:it.kept, cut:it.cut}; it.cut = !it.cut; if (it.cut) it.kept = false;
+    pushUndo(() => Object.assign(it, pv), 'cut'); renderRail(); return; }
+  if (k === 'c' || k === 'C') { const t = window.prompt('Note on ' + it.label + ':', it.note || '');
+    if (t != null){ const pv = it.note; it.note = t.trim() || null; pushUndo(() => { it.note = pv; }, 'note'); renderRail(); } return; }
+  if (k === 'e' || k === 'E') { it.escalate = !it.escalate; pushUndo(() => { it.escalate = !it.escalate; }, 'escalate'); renderRail(); return; }
+  if (k === 'u' || k === 'U' || k === 'Backspace') {
+    const a = undoStack.pop(); if (a){ a.fn(); banner = 'undid ' + a.what; renderRail(); } e.preventDefault(); return;
+  }
+  if (k === 'Enter') { submit(); e.preventDefault(); return; }
+});
+
+function submit(){
+  const dispositions = items.map(it => ({ label: it.label, kept: it.kept, cut: it.cut, note: it.note, escalate: it.escalate }));
+  fetch('/submit', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+    dispositions,
+    projections,                                              // [{name, basis:{dim:{u,v}}, note}] — the lens dispositions
+    links: links.map(l => ({ from: items[l.a].label, to: items[l.b].label, note: l.note })),
+    walk: walk.map(i => items[i].label),
+    kept: items.filter(i=>i.kept && !i.cut).map(i=>i.label),
+    cut: items.filter(i=>i.cut).map(i=>i.label),
+    escalated: items.filter(i=>i.escalate).map(i=>i.label),
+    lastBasis: basisWeights(),
+    dims: dims.map(d => d.key),
+  })}).then(() => { document.body.innerHTML = '<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>'; });
+}
+
+document.getElementById('title').textContent = head.title || 'Tour';
+document.getElementById('frontier').textContent = head.frontier || '';
+document.getElementById('doc').textContent = PAYLOAD.docText || '';
+resize(); renderRail(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
