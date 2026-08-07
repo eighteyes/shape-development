@@ -318,3 +318,30 @@ and exited 0 on submit.
       linked rather than kept as parallel duplicates.
 - [ ] The two SKILL.md copies differed from each other before this; they are now
       identical. Check nothing project-specific was lost.
+
+## grid-board — uniform-answer table (2026-08-06)
+
+Session: `b91d30a3-b354-4a29-8c62-61094ed9bcf3`
+
+New board for batches where every item takes the SAME small answer set. One row per
+item, one column per answer, `1-5` picks the column and advances the row. Requested
+for `herdr-closeout`, which now boards its close candidates instead of asking pane by
+pane in chat.
+
+The board carries one safety property deliberately, because its first consumer closes
+terminal panes: an untouched row is not a decision. It returns `choice:null` in
+`unanswered[]`, and the first `⏎` arms rather than submits while any row is open. That
+is what lets closeout use a batch surface without breaking its never-batch inviolate —
+only rows explicitly marked `close` are acted on.
+
+Verified: `node test/monkey-grid.mjs` drives the real keydown handler through the
+stubbed DOM (same method as `monkey.mjs`) — 21 checks, all passing, covering
+pick-and-advance, `0` clearing without advancing, an out-of-range key staying inert,
+the Enter arm-then-commit guard, and `unanswered[]` surviving submit. Separately served
+through `serve.mjs` headless: payload injected at the sentinel, 3-column `meta` and the
+`docText` pane rendered, and a POSTed submit round-tripped to the caller's stdout.
+
+- [ ] Drive it by hand once — the monkey test asserts the logic, not that the table is
+      readable at twenty rows with a long `cost` column.
+- [ ] Decide whether `escalate` on a closeout row should mean anything more specific
+      than "ask me about this one in chat".

@@ -1,6 +1,6 @@
 ---
 name: shape-board
-description: Serve a keyboard-driven data board that lets a human dispose of LLM output outside the console — a Q&A board (multiple-choice over a doc) or a path-board (N candidate paths/plans/options as side-by-side columns, strike losers). Blocks until the human submits, returns their dispositions as JSON. Use instead of AskUserQuestion whenever there are ≥3 items to compare or answer in parallel — an interrogation/convergence loop, comparing candidate plans, sorting options to make a decision. Triggers on "shape-board", "path-board", "serve the board", "board these options/paths", "compare these side by side", "interrogation board".
+description: Serve a keyboard-driven data board that lets a human dispose of LLM output outside the console — a Q&A board (multiple-choice cards over a doc), a grid-board (one row per item, shared answer columns, 1-5 picks and advances) or a path-board (N candidate paths/plans/options as side-by-side columns, strike losers). Blocks until the human submits, returns their dispositions as JSON. Use instead of AskUserQuestion whenever there are ≥3 items to compare or answer in parallel — an interrogation/convergence loop, comparing candidate plans, sorting options to make a decision, or sweeping one batch where every item takes the same small answer set. Triggers on "shape-board", "path-board", "grid-board", "serve the board", "board these options/paths", "board these decisions", "same answers for all of them", "compare these side by side", "interrogation board".
 ---
 
 # shape-board — keyboard data boards for disposing of LLM output
@@ -20,6 +20,20 @@ is a no-downtime interview that deepens on demand.
 it injects the payload into a template, serves it, blocks on one POST, echoes the
 result to stdout. `WK_BOARD_TEMPLATE` selects the template:
 - `board.html` (default) — **Q&A board**: multiple-choice cards over a doc.
+- `grid-board.html` — **uniform-answer table**: one row per item, one column per SHARED answer;
+  `1-5` picks that column and ADVANCES to the next row. Reach for it the moment every item takes
+  the *same* small answer set (≤5 columns) — a close/hold/never sweep over twenty panes is one
+  screen here and twenty cards on the Q&A board. Cards carry the question; this carries the
+  batch. **An untouched row is never a decision**: it rides out in `unanswered[]` with
+  `choice:null`, and the first `⏎` arms (`⏎ again to submit — N still open`) rather than
+  submitting while any row is open — so silence cannot be read as a pick. `head.meta` adds
+  display-only columns (who, class, cost) beside the label. `0` clears without advancing.
+  Payload: `{docText:"", head:{title,frontier,columns:[{key,label}],meta?:[{key,label}]},
+  batch:[{label, meta?:{key:val}, note?, choice?}]}` (`choice` re-enters a prior answer, so a
+  relaunch resumes). Returns `{dispositions:[{label,choice,choice_label,choice_index,note,escalate}],
+  by_choice, unanswered, escalated}`. Test: `node test/monkey-grid.mjs` drives the real keydown
+  handler and asserts both guarantees (pick-and-advance, unanswered-is-not-a-pick).
+  **Worked example:** `herdr-closeout` boards its close candidates this way.
 - `path-board.html` — **path-board**: N candidate paths/plans/options as side-by-side
   columns; strike losers (whole path or per-milestone), customize, escalate. Use when
   comparing ≥3 whole routes the human narrows by ELIMINATION, not selection.
@@ -270,6 +284,13 @@ a     ask → agent opens Q&A on item    ?   explain → agent elaborates item
 ↑ ↓   move between cards               ⏎   submit (arms first if any card is still open)
 ```
 (Answering a branch expands it immediately — children append to the end of the queue with a breadcrumb. Enter only submits.)
+
+grid-board:
+```
+1-5   pick that column, advance a row   0   clear the row (does not advance)
+↑ ↓   move without answering            c   note                e  escalate
+⏎     submit (arms first while any row is still open)
+```
 
 path-board:
 ```
