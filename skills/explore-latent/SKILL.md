@@ -1,6 +1,6 @@
 ---
 name: explore-latent
-description: "Chart a validated path through the latent option-space of a bounded project, from here to the target, one cheap-poke at a time. Consumes a matured intent-shape doc. Scout subagents fan out and each propose a whole candidate path; the main loop narrows them against the inviolates and risk-order (validate the core before building the shell); the next step is poked with the cheapest possible artifact, then committed via a handoff file the next session reads cold. Use after intent-shape, when the shape is bounded and the question is 'how do we get there, and what are the forks.' Works greenfield (from a seed) and brownfield (from an existing codebase, consuming intent-shape's gap audit as the frontier). Trigger on 'explore-latent', 'chart the path', 'how do we get there', 'what are the forks', 'sequence this', 'plan the build from the shape', 'find the fun first', 'plan for this existing codebase', 'brownfield plan'. Do not trigger for shaping (use intent-shape), for execution of a single known step, or for debugging."
+description: "Charts a validated path through a bounded project's option-space via scout subagents and cheap pokes, after intent-shape. Trigger: 'chart the path', 'how do we get there', 'what are the forks'. Not for shaping (intent-shape), single known steps, or debugging."
 ---
 
 # explore-latent
@@ -55,7 +55,7 @@ A seed is a primitive — a verb, unit, or capability the artifact composes from
 
 > Skip this and you pay for it: fan scouts cold and they forage the same ground independently and shallowly, re-deriving what a five-minute inventory would have handed everyone at once. (Learned the hard way — a writing-synthesis run fanned four scouts before anyone noticed the corpus was already ordered markdown and the compose-primitive was lying in the existing traversal code.)
 
-**The seed inventory format.** Project-level and living — walk the project *once* into `.ai/latent/seeds.md`; every exploration reads it, every discovery appends to it. Existing seeds don't change because you picked a different frontier, so don't re-walk per exploration. Minimal columns — only what a scout needs to *compose*:
+**The seed inventory format.** Project-level and living — walk the project *once* into `.ai/explore/seeds.md`; every exploration reads it, every discovery appends to it. Existing seeds don't change because you picked a different frontier, so don't re-walk per exploration. Minimal columns — only what a scout needs to *compose*:
 
 ```
 # Seed inventory — <project>
@@ -126,11 +126,13 @@ For each scout path, extract the key dimensions into one menu entry:
 
 **One dry re-fan confirms.** After the menu is drafted, fire one more scout round briefed on the existing paths. If it returns recombinations (entries already represented on the menu), the space is mapped. If it opens a new axis, extend the menu. `K=1` dry round is sufficient.
 
-The output of this step is `PATH.md` with a `## Possibility menu` section replacing the prior `## Working path` section. Each entry includes: archetype, thesis (the core hypothesis), which inviolate it leans hardest on, what it explicitly trades away, and its fork-from point (the first milestone where it diverges from other paths on the menu).
+**Fit check — render the menu as a matrix.** After the prose entries, emit a fit-check table: one row per inviolate and per requirement (from `docs/REQUIREMENTS.md`, falling back to the intent-shape doc's Requirements section), one column per path. Cells are **binary** — ✅ upholds/satisfies, ❌ crosses/drops. No ⚠️, no "partially", no inline commentary; every ❌ gets one line in a Notes list below the table explaining the failure. Always show the full inviolate/requirement text in the row, never an abbreviation. Judgment calls that can't be scored binary mean the requirement line is too soft — flag it back to intent-shape (warm mode) rather than inventing a middle value. The matrix doesn't replace the prose entries (risk shape, trades, fork-from stay prose); it's the glance-layer the architect reads first at gate-0. A path with ❌ on a Must or an inviolate stays on the menu, labeled — same appealable-kill rule as above.
+
+The output of this step is `PATH.md` with a `## Possibility menu` section replacing the prior `## Working path` section. Each entry includes: archetype, thesis (the core hypothesis), which inviolate it leans hardest on, what it explicitly trades away, and its fork-from point (the first milestone where it diverges from other paths on the menu). The fit-check matrix follows the entries.
 
 ### 4. Handoff to flight-trajectory
 
-Once the menu is built, the work of explore-latent is done for this cycle. Write the menu to `PATH.md` and surface it to the architect. The architect reads the menu and takes it to flight-trajectory, where paths get walked and roads get written.
+Once the menu is built, the work of explore-latent is done for this cycle. Write the menu to `PATH.md`, **sync the frontier queue + cold questions into `docs/QUESTIONS.md`** (the human ledger of unknowns — one line each, tagged with source and what it blocks), and surface it to the architect. The architect reads the menu and takes it to flight-trajectory, where paths get walked and roads get written.
 
 **No prototypes unless the architect requests one.** If the architect says "show me what this would look like" or "can we poke that assumption," then and only then run a poke (a QA dialogue, a one-screen sketch, or a proto-buddy prototype if the surface warrants it). The default is: map the territory and hand it over. Do not build to show progress.
 
@@ -208,14 +210,14 @@ One handoff per committed step. It is also the cross-session continuity record i
 Persist paths and findings under:
 
 ```
-.ai/latent/explore/<path>/
+.ai/explore/<path>/
   a/    scout A's candidate path + its findings
   b/    scout B's candidate path + its findings
   c/    scout C's candidate path + its findings
   <nested optional>   forks nest as subdirs under the branch they came from
 ```
 
-`<path>` is a slug for the frontier/journey being charted. Each scout's whole proposal lands in its own letter dir (`a`, `b`, `c`); poke results, reality-test verdicts, and the chosen working path are saved as findings alongside. Forks nest one level deeper under the branch they branch from. The armed-step handoffs in `.ai/handoff/` remain the cross-session continuity record; the `.ai/latent/` tree is the **full exploration history** — every route considered, not only the one walked.
+`<path>` is a slug for the frontier/journey being charted. Each scout's whole proposal lands in its own letter dir (`a`, `b`, `c`); poke results, reality-test verdicts, and the chosen working path are saved as findings alongside. Forks nest one level deeper under the branch they branch from. The armed-step handoffs in `.ai/handoff/` remain the cross-session continuity record; the `.ai/explore/` tree is the **full exploration history** — every route considered, not only the one walked.
 
 ## Emitting the DAG (prose+dag mode)
 
@@ -224,7 +226,7 @@ Two emit modes. [skills/flight-trajectory/dag-contract.md](../flight-trajectory/
 - **prose** — default for terminal use. The PATH.md ledger and scout proposals as written.
 - **prose+dag** — default-on when an intent-shape doc is present **AND** unbounded forks remain on the frontier. Same prose output plus the structured `dag.json`. Use prose-only when the session is explicitly terminal (no downstream flight-trajectory handoff).
 
-**Refresh after every narrow.** Each narrow that changes the working path updates `.ai/latent/explore/<slug>/dag.json`. The main loop drafts the JSON itself — it holds all the path context; serialization is not synthesis. Never delegate DAG authoring to a scout.
+**Refresh after every narrow.** Each narrow that changes the working path updates `.ai/explore/<slug>/dag.json`. The main loop drafts the JSON itself — it holds all the path context; serialization is not synthesis. Never delegate DAG authoring to a scout.
 
 **Mandatory before flight-trajectory handoff:** run the **deps-auditor agent** on the emitted `dag.json`. One agent call. Warnings block the handoff until acknowledged.
 
@@ -242,7 +244,7 @@ The deps-auditor validates:
 - `mvt` — scout brief states "how to poke it cheaply"; copy verbatim; this is the HARD fidelity ceiling the engine enforces
 - `done_condition` — how the scout states "how you'll know this is done" (milestone acceptance test)
 - `mutates` — build-vs-probe split: pokes are read-only; build steps that write repo files are `true`
-- `context` — seed inventory refs (`.ai/latent/seeds.md`) plus armed-step context from PATH.md
+- `context` — seed inventory refs (`.ai/explore/seeds.md`) plus armed-step context from PATH.md
 - `artifact` — the main loop picks `kind` from gate reversibility + hypothesis ([skills/flight-trajectory/dag-contract.md](../flight-trajectory/dag-contract.md) field-provenance table is the authority): expensive gates default to `proto-buddy` when the hypothesis is web-testable, `file` for deliverables, `none` for decision-only gates. The engine writes gate-artifact `.html` tabs into `.ai/flight/<pathId>/artifacts/` before parking; the conductor never starts the server — it starts and stops it at harvest.
 
 ## Path memory & convergence
@@ -255,7 +257,7 @@ The deps-auditor validates:
 
 **Convergence (loop-until-dry).** When a fresh fan returns *only* paths already in the ledger, the option-space on this frontier is **exhausted** — that's the signal to **make the cut** (commit the best charted path) or **advance/reframe the frontier**, never to spin another identical fan. Re-tread is convergence, not failure — name it as such.
 
-**The ledger** — one `PATH.md` per exploration at `.ai/latent/explore/<path>/PATH.md`, the single state every cycle reads before and writes after:
+**The ledger** — one `PATH.md` per exploration at `.ai/explore/<path>/PATH.md`, the single state every cycle reads before and writes after:
 
 ```
 target        — the bounded destination

@@ -456,6 +456,21 @@ carries this protocol:
 
 ## Health
 
+- **Pick the template from the shape of the ANSWERS, not the shape of the batch.** Before
+  choosing a board, list each item's answer set and count the DISTINCT sets. **One set for every
+  item → grid-board. More than one → the Q&A board (`board.html`), where each card carries its own
+  choices.** Never mix them on one surface. The tell that you have got this wrong: you start
+  writing an on-page paragraph explaining which items do not fit the columns. That paragraph is
+  not mitigation — it hands the author's unsolved problem to the human mid-gesture, and it leaves
+  an unanswerable row looking identical to an answerable one. Eleven blocked panes were boarded on
+  a uniform Land/Verify/Park/Drop grid when four of them were three-way inner choices (`pick M, D
+  or T`; `patch the regex OR add --json`); no column named either alternative, so those four rows
+  could only ever return a semantically empty answer. `e`/escalate is NOT a substitute for a
+  column that names the real option. **Corollary — when a result comes back with one value in
+  every row, suspect the BOARD before the human.** A surface that can only produce uniformity
+  will. (session 23f66da5; rule in `pb meta workflow`, authoring cousin of the uniform-column
+  rule in `meta/failure-modes`.)
+
 - **A relaunch wiped the previous run's result** — a launcher that does
   `node serve.mjs payload.json > result.json` truncates `result.json` the instant the
   server STARTS, not when it submits. Any relaunch (to pick up a template edit, to

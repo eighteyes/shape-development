@@ -18,6 +18,14 @@
 - [Specific failure mode.] *Temptation: [the real pull this resists].*
 - [Specific failure mode.] *Temptation: [the real pull].*
 
+## Requirements
+
+<!-- Max 9 top-level. Every entry is required — no tiers. One line each; expand in a paragraph below only if needed. Binary-decidable: a stranger could mark ✅/❌ for a candidate. -->
+
+- R1 — [what's needed, not how it's satisfied]
+- R2 — [ ]
+- R3 — [ ]
+
 ## Seeds
 
 **First seed:** [the primitive — a verb / unit / capability the artifact composes outward from] — *if grown alone, proves the thesis because: [why].*

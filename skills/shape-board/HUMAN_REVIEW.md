@@ -345,3 +345,15 @@ through `serve.mjs` headless: payload injected at the sentinel, 3-column `meta` 
       readable at twenty rows with a long `cost` column.
 - [ ] Decide whether `escalate` on a closeout row should mean anything more specific
       than "ask me about this one in chat".
+
+## 2026-08-07 — answer-set count is now the template gate (session 23f66da5)
+
+Served `grid-board` over eleven items where four took three-way inner choices no
+column named. The mismatch was spotted while authoring and documented in `docText`
+rather than fixed; the result came back uniform-column-one and was unusable. Added
+a Health entry making the rule explicit: count DISTINCT answer sets first — one set
+→ grid-board, more than one → `board.html`, never mixed. The tell is finding
+yourself writing an on-page paragraph about which items do not fit; that paragraph
+is proof the template is wrong. Corollary recorded: a uniform result should
+implicate the board before the human, because a surface that can only produce
+uniformity will. Playbook rule at `pb meta workflow` `[board-design]`.

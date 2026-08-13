@@ -48,6 +48,8 @@ Before arming anything, present every path from the dag.json as a **possibility 
 - Which inviolate it leans on hardest
 - What it explicitly trades away
 
+**Lead with the fit-check matrix** if PATH.md carries one (inviolates + requirements as rows, paths as columns, binary ✅/❌ with a Notes list for failures) — it's the glance-layer; the prose entries follow it. Rebuild it from the intent-shape doc's Requirements section if PATH.md predates the fit check.
+
 Present all entries. Do not preselect, do not recommend, do not trim. The architect reads the menu and chooses — there may be multiple picks (fly two paths in sequence, or pick one and note the others for later). This is the moment where intangible judgement shapes the work; do not shortcut it.
 
 ### 1. Arm

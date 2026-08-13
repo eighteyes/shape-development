@@ -1,0 +1,2 @@
+rg	'codemap'	/Users/god/projects/know-cli/know/know.py
+grep	"^export"	/Users/god/projects/shape-development/skills/intent-shape/workflows/adjacent-possible.js

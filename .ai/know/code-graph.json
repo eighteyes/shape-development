@@ -1,0 +1,368 @@
+{
+  "meta": {},
+  "references": {
+    "external-dep": {
+      "node-http": {
+        "name": "node:http",
+        "description": "Node builtin HTTP server used by both board servers",
+        "version": "builtin"
+      },
+      "node-fs": {
+        "name": "node:fs",
+        "description": "Node builtin filesystem access for payload and template reads",
+        "version": "builtin"
+      },
+      "node-url": {
+        "name": "node:url",
+        "description": "Node builtin fileURLToPath for resolving module-relative paths",
+        "version": "builtin"
+      },
+      "node-path": {
+        "name": "node:path",
+        "description": "Node builtin path joining and resolution",
+        "version": "builtin"
+      },
+      "node-child-process": {
+        "name": "node:child_process",
+        "description": "Node builtin process spawning; serve-live.mjs spawns claude -p for generation",
+        "version": "builtin"
+      },
+      "node-assert": {
+        "name": "node:assert/strict",
+        "description": "Node builtin strict assertions used by the board regression tests",
+        "version": "builtin"
+      }
+    },
+    "graph-link": {
+      "serve-spec": {
+        "spec_entity": "component:board-server",
+        "graph": "spec-graph.json",
+        "status": "complete"
+      },
+      "serve-live-spec": {
+        "spec_entity": "component:live-board-server",
+        "graph": "spec-graph.json",
+        "status": "complete"
+      },
+      "engine-spec": {
+        "spec_entity": "component:leg-engine",
+        "graph": "spec-graph.json",
+        "status": "complete"
+      },
+      "interrogator-spec": {
+        "spec_entity": "component:shape-interrogator",
+        "graph": "spec-graph.json",
+        "status": "complete"
+      },
+      "adjacent-spec": {
+        "spec_entity": "component:adjacent-possible",
+        "graph": "spec-graph.json",
+        "status": "complete"
+      },
+      "depth-spec": {
+        "spec_entity": "component:depth-generator",
+        "graph": "spec-graph.json",
+        "status": "complete"
+      },
+      "test-spec": {
+        "spec_entity": "component:board-harness",
+        "graph": "spec-graph.json",
+        "status": "complete"
+      }
+    },
+    "code-link": {
+      "serve-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:board-server",
+        "status": "complete"
+      },
+      "serve-live-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:live-board-server",
+        "status": "complete"
+      },
+      "serve-static-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:board-templates",
+        "status": "complete"
+      },
+      "engine-spec-link": {
+        "feature": "feature:flight-trajectory",
+        "component": "component:leg-engine",
+        "status": "complete"
+      },
+      "interrogator-spec-link": {
+        "feature": "feature:intent-shape",
+        "component": "component:shape-interrogator",
+        "status": "complete"
+      },
+      "adjacent-spec-link": {
+        "feature": "feature:intent-shape",
+        "component": "component:adjacent-possible",
+        "status": "complete"
+      },
+      "depth-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:depth-generator",
+        "status": "complete"
+      },
+      "start49-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:depth-generator",
+        "status": "complete"
+      },
+      "monkey-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:board-harness",
+        "status": "complete"
+      },
+      "monkey2-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:board-harness",
+        "status": "complete"
+      },
+      "monkey-grid-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:board-harness",
+        "status": "complete"
+      },
+      "tree-depth-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:board-harness",
+        "status": "complete"
+      },
+      "live-test-spec-link": {
+        "feature": "feature:shape-board",
+        "component": "component:board-harness",
+        "status": "complete"
+      }
+    }
+  },
+  "entities": {
+    "package": {
+      "shape-board": {
+        "name": "shape-board",
+        "description": "Board engines, 20 HTML templates, workflows and tests under skills/shape-board",
+        "path": "skills/shape-board"
+      },
+      "shape-board-test": {
+        "name": "shape-board/test",
+        "description": "Synthetic keydown drivers and regression tests for the boards",
+        "path": "skills/shape-board/test"
+      },
+      "shape-board-workflows": {
+        "name": "shape-board/workflows",
+        "description": "Haiku-fan question generators for board seeding and depth",
+        "path": "skills/shape-board/workflows"
+      },
+      "intent-shape-workflows": {
+        "name": "intent-shape/workflows",
+        "description": "Lens-fan probe and sift workflows for the shape interrogation loop",
+        "path": "skills/intent-shape/workflows"
+      },
+      "flight-trajectory": {
+        "name": "flight-trajectory",
+        "description": "Headless DAG walking engine and its schema contract",
+        "path": "skills/flight-trajectory"
+      }
+    },
+    "module": {
+      "serve": {
+        "name": "serve.mjs",
+        "description": "One-shot board server: injects payload at the sentinel, serves the template, blocks on POST /submit, exits",
+        "path": "skills/shape-board/serve.mjs"
+      },
+      "serve-live": {
+        "name": "serve-live.mjs",
+        "description": "Persistent live channel: spawns claude -p for server-side depth generation and reconcile; endpoints /flush /reconcile /inject /poll /finish /cost",
+        "path": "skills/shape-board/serve-live.mjs"
+      },
+      "serve-static": {
+        "name": "serve-static.sh",
+        "description": "Durable static board that survives the agent session using standalone templates",
+        "path": "skills/shape-board/serve-static.sh"
+      },
+      "flight-trajectory-engine": {
+        "name": "flight-trajectory.js",
+        "description": "Headless DAG walker: bootstraps state, iterates waves of cheap gates, parked gates, parallel legs, serial integration, then reports status",
+        "path": "skills/flight-trajectory/flight-trajectory.js"
+      },
+      "shape-interrogator": {
+        "name": "shape-interrogator.js",
+        "description": "Fans 8 lenses over shape elements via parallel haiku, sifts to a curated batch of at most 10 questions",
+        "path": "skills/intent-shape/workflows/shape-interrogator.js"
+      },
+      "adjacent-possible": {
+        "name": "adjacent-possible.js",
+        "description": "Fans 12 lenses via haiku, sifts into a hot lane of at most 4 plus a cold lane and a dropped count",
+        "path": "skills/intent-shape/workflows/adjacent-possible.js"
+      },
+      "depth-questions": {
+        "name": "depth-questions.js",
+        "description": "Generates two-tier conditional follow-ups through a 9-agent haiku fan",
+        "path": "skills/shape-board/workflows/depth-questions.js"
+      },
+      "start-49": {
+        "name": "start-49.js",
+        "description": "Generates a 49-question seed: one haiku picks 7 themes, 7 haiku each nest 6 follow-ups",
+        "path": "skills/shape-board/workflows/start-49.js"
+      },
+      "monkey": {
+        "name": "monkey.mjs",
+        "description": "Synthetic keydown driver for board.html; renders the screen after each keystroke and checks tree-depth, multi-select and submit guards",
+        "path": "skills/shape-board/test/monkey.mjs"
+      },
+      "monkey2": {
+        "name": "monkey2.mjs",
+        "description": "Second board driver covering additional keystroke paths",
+        "path": "skills/shape-board/test/monkey2.mjs"
+      },
+      "monkey-grid": {
+        "name": "monkey-grid.mjs",
+        "description": "Grid-board driver asserting pick-and-advance and the unanswered-is-not-a-pick guarantee",
+        "path": "skills/shape-board/test/monkey-grid.mjs"
+      },
+      "tree-depth-test": {
+        "name": "tree-depth.test.mjs",
+        "description": "Asserts tree-depth expansion behaviour of the Q&A board",
+        "path": "skills/shape-board/test/tree-depth.test.mjs"
+      },
+      "live-test": {
+        "name": "live.test.mjs",
+        "description": "Asserts live-board generation and reconcile behaviour",
+        "path": "skills/shape-board/test/live.test.mjs"
+      }
+    }
+  },
+  "graph": {
+    "package:shape-board": {
+      "depends_on": [
+        "module:serve",
+        "module:serve-live",
+        "module:serve-static",
+        "package:shape-board-test",
+        "package:shape-board-workflows"
+      ]
+    },
+    "package:shape-board-test": {
+      "depends_on": [
+        "module:monkey",
+        "module:monkey2",
+        "module:monkey-grid",
+        "module:tree-depth-test",
+        "module:live-test",
+        "graph-link:test-spec"
+      ]
+    },
+    "package:shape-board-workflows": {
+      "depends_on": [
+        "module:depth-questions",
+        "module:start-49"
+      ]
+    },
+    "package:intent-shape-workflows": {
+      "depends_on": [
+        "module:shape-interrogator",
+        "module:adjacent-possible"
+      ]
+    },
+    "package:flight-trajectory": {
+      "depends_on": [
+        "module:flight-trajectory-engine"
+      ]
+    },
+    "module:serve": {
+      "depends_on": [
+        "external-dep:node-http",
+        "external-dep:node-fs",
+        "external-dep:node-url",
+        "external-dep:node-path",
+        "external-dep:node-child-process",
+        "graph-link:serve-spec",
+        "code-link:serve-spec-link"
+      ]
+    },
+    "module:serve-live": {
+      "depends_on": [
+        "external-dep:node-http",
+        "external-dep:node-fs",
+        "external-dep:node-url",
+        "external-dep:node-path",
+        "external-dep:node-child-process",
+        "graph-link:serve-live-spec",
+        "code-link:serve-live-spec-link"
+      ]
+    },
+    "module:monkey": {
+      "depends_on": [
+        "external-dep:node-fs",
+        "code-link:monkey-spec-link"
+      ]
+    },
+    "module:monkey2": {
+      "depends_on": [
+        "external-dep:node-fs",
+        "code-link:monkey2-spec-link"
+      ]
+    },
+    "module:monkey-grid": {
+      "depends_on": [
+        "external-dep:node-fs",
+        "code-link:monkey-grid-spec-link"
+      ]
+    },
+    "module:tree-depth-test": {
+      "depends_on": [
+        "external-dep:node-fs",
+        "external-dep:node-url",
+        "external-dep:node-path",
+        "external-dep:node-assert",
+        "code-link:tree-depth-spec-link"
+      ]
+    },
+    "module:live-test": {
+      "depends_on": [
+        "external-dep:node-fs",
+        "external-dep:node-url",
+        "external-dep:node-path",
+        "external-dep:node-assert",
+        "code-link:live-test-spec-link"
+      ]
+    },
+    "module:flight-trajectory-engine": {
+      "depends_on": [
+        "graph-link:engine-spec",
+        "code-link:engine-spec-link"
+      ]
+    },
+    "module:shape-interrogator": {
+      "depends_on": [
+        "graph-link:interrogator-spec",
+        "code-link:interrogator-spec-link"
+      ]
+    },
+    "module:adjacent-possible": {
+      "depends_on": [
+        "graph-link:adjacent-spec",
+        "code-link:adjacent-spec-link"
+      ]
+    },
+    "module:depth-questions": {
+      "depends_on": [
+        "graph-link:depth-spec",
+        "code-link:depth-spec-link"
+      ]
+    },
+    "module:start-49": {
+      "depends_on": [
+        "graph-link:depth-spec",
+        "code-link:start49-spec-link"
+      ]
+    },
+    "module:serve-static": {
+      "depends_on": [
+        "code-link:serve-static-spec-link"
+      ]
+    }
+  }
+}

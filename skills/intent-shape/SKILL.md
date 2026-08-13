@@ -1,6 +1,6 @@
 ---
 name: intent-shape
-description: "Externalize the felt-shape of a project — the inviolate gestalt beneath the features — using three sections and two modes, then plant the first primitive (seed) to bridge shape to a concrete artifact. Use upstream of implementation: cold-start when shape isn't articulated, warm when a decision is in front of you. Trigger on 'intent-shape', 'felt-shape', 'parti', 'I am stuck on [project]', 'what is this project actually for', 'shape is not crisp', 'probe me on this'. Do not trigger for implementation, debugging, or feature work."
+description: "Externalize the felt-shape of a project — the inviolate gestalt beneath the features — using four sections and two modes, then plant the first primitive (seed) to bridge shape to a concrete artifact. Use upstream of implementation: cold-start when shape isn't articulated, warm when a decision is in front of you. Trigger on 'intent-shape', 'felt-shape', 'parti', 'I am stuck on [project]', 'what is this project actually for', 'shape is not crisp', 'probe me on this'. Do not trigger for implementation, debugging, or feature work."
 ---
 
 # Intent-shape
@@ -9,15 +9,15 @@ A practice for externalizing the felt-shape of a project — the inviolate thing
 
 ## Modes
 
-**Cold start** — shape isn't externalized yet. Draft the three sections. Mark sections `[hazy]` where you're uncertain; hazy is fine. Use the Adversary question (in Inviolates below) to generate inviolates when stuck.
+**Cold start** — shape isn't externalized yet. Draft the four sections. Mark sections `[hazy]` where you're uncertain; hazy is fine. Use the Adversary question (in Inviolates below) to generate inviolates when stuck.
 
-**Warm** — shape exists, decision is in front of you. Apply the three sections to the decision: does it serve the intent-shape, violate an inviolate, or pattern-match to an anti-shape?
+**Warm** — shape exists, decision is in front of you. Apply the four sections to the decision: does it serve the intent-shape, violate an inviolate, pattern-match to an anti-shape, or drop a requirement?
 
 **Existing codebase** — code is already on disk. Determine the intent-shape *first* (cold-start moves), independent of what's there. The code is evidence, not authority — read it to provoke the architect's felt-shape, not to derive it. Then run the **Gap audit** below.
 
 ### Gap audit (existing codebase only)
 
-After the three sections are drafted, walk the codebase and produce a gap report. Four buckets:
+After the four sections are drafted, walk the codebase and produce a gap report. Four buckets:
 
 - **Missing** — the shape demands it; the code lacks it. (Capability, surface, or quality the parti implies but isn't there.)
 - **Violating** — code that breaks an inviolate. Name the file/area and which inviolate it crosses.
@@ -28,7 +28,7 @@ For each entry: file/area, one-line gap, one-line implication. No fixes — this
 
 **Test:** every gap entry must trace to a specific line in the intent-shape document (parti clause, inviolate #, or anti-shape bullet). Untraceable gaps are aesthetic preferences — drop them or promote them into the document first.
 
-## The three sections
+## The four sections
 
 ### 1. Intent-shape
 
@@ -52,11 +52,21 @@ Specific failure modes, each pointing at a real temptation. Grows over time. Eac
 
 **Test:** could a stranger read this list and recognize the specific temptations this project has? Generic warnings are filler.
 
+### 4. Requirements
+
+A flat numbered list (R1, R2, …) of what the shape needs — capped at **9 top-level entries**. Every entry is required; there are no tiers. If it's tradeable, it isn't a requirement — leave it out. If it's explicitly *not* this, it's an anti-shape or a non-goal, not a requirement.
+
+Inviolates and requirements are complementary: an inviolate **forbids** (what would kill it), a requirement **demands** (a capability the shape fails without). Don't restate one as the other.
+
+Each R states what's *needed*, never how it's satisfied — satisfaction is judged later, per candidate path, in the fit check (see explore-latent). One line each; if a requirement needs expansion, one paragraph under the line is fine, but the line must stand alone.
+
+**Test:** could a stranger mark ✅ or ❌ for a concrete candidate against each R without asking you anything? If scoring needs judgment, sharpen the line until it's binary-decidable. Over 9 entries → group into sub-requirements (R3.1, R3.2) or admit some aren't requirements and cut them.
+
 ---
 
 ## Seeds — the first primitive
 
-The three sections bound the work: the parti is *why the garden exists*, the inviolates are *the depth of the soil*, the anti-shapes are *the fence*. All of it is shape — what the thing is, what would kill it, what to avoid. None of it is the thing you *plant*. The **seed** is the first positive, generative atom: a primitive — a verb, a unit, a capability — that the artifact composes outward from. It is the bridge from bounded shape to concrete artifact.
+The four sections bound the work: the parti is *why the garden exists*, the inviolates are *the depth of the soil*, the anti-shapes are *the fence*, the requirements are *what the garden must yield*. All of it is shape — what the thing is, what would kill it, what to avoid. None of it is the thing you *plant*. The **seed** is the first positive, generative atom: a primitive — a verb, a unit, a capability — that the artifact composes outward from. It is the bridge from bounded shape to concrete artifact.
 
 **Plant one seed, not the whole packet.** The temptation is to enumerate the full primitive set up front — every verb, every motion, the mature composable system. That is felting in disguise (see Disciplines): naming all the seeds is designing the grown tool before anything is in the ground. Name the **first** seed only — the smallest primitive that, grown alone, would prove the thesis. The rest are named later, each earned by the previous seed's growth, never pre-enumerated.
 
@@ -82,11 +92,12 @@ If explore-latent isn't available, build directly from the first seed, returning
 
 ## Probes
 
-When a decision is in front of you, apply the three sections to it:
+When a decision is in front of you, apply the four sections to it:
 
 1. Does it serve or blur the **intent-shape**?
 2. Does it violate an **inviolate**?
 3. Does it pattern-match to an **anti-shape**?
+4. Does it leave a **requirement** unmet?
 
 Each probe gets one of three outcomes:
 - Document rules clearly — note verdict, no update needed
@@ -145,24 +156,19 @@ Run this once after the interrogation loop converges, before handing off to `exp
 - `contradiction` — surface the conflicting pair to the architect; resolve before handoff
 - `redundant` — flag the redundant inviolate; architect decides merge vs keep-for-emphasis
 
-## Phase 3 — Stamp to CLAUDE.md
+## Phase 3 — Stamp the human artifacts
 
-Once Phase 2 returns `consistent`, write the distilled shape to the project's `CLAUDE.md`. No fluff — parti paragraph + inviolate one-liners only:
+Once Phase 2 returns `consistent`, render the shape into the project's human-facing docs. Two layers, one source of truth each:
 
-```markdown
-## Shape — <project name>
+**`docs/VISION.md`** — the token/semantic-efficient distillation for humans and cold sessions: parti paragraph verbatim, inviolates compressed to one line each, anti-shapes as one-liners. No changelog, no scaffolding register, no open questions. Footer links the full working doc: `> Full shape (seeds, scaffolding, changelog): .ai/intent-shape/<project>.md`.
 
-<parti paragraph, verbatim from the doc>
+**`docs/REQUIREMENTS.md`** — the R-list verbatim (it is already one line per entry). Nothing else.
 
-**Inviolates:**
-- <inviolate 1, compressed to one line — the constraint, not the explanation>
-- <inviolate 2>
-...
-```
+**`docs/QUESTIONS.md`** — the open unknowns, human-readable: one line per question, each tagged with where it came from (shape | explore | flight) and what it blocks. This is the rendered union of the shape doc's cold lane and explore-latent's frontier queue / cold questions. Answered questions move to a short `## Answered` section with the one-line verdict — the file is a ledger, not a graveyard; prune freely.
 
-No anti-shapes. No open questions. No scaffolding register. Just what the thing is and what would kill it. This is the persistent context that every future session in this project reads cold — keep it tight enough to be useful at a glance.
+**`CLAUDE.md`** — do not paste shape content. Add (or keep) two lines: `@docs/VISION.md` so the vision auto-loads into every session's context, and a plain reference to `docs/REQUIREMENTS.md`. Do not touch anything else in CLAUDE.md.
 
-Append under an existing `## Shape` block if one exists; create it if not. Do not touch anything else in CLAUDE.md.
+The full working doc stays at `.ai/intent-shape/<project>.md` — it is the scratchpad and history; docs/ carries the distilled truth every reader (human or model) starts from. When the shape changes, update the full doc and re-render docs/ in the same commit — never let the two diverge.
 
 ## Readiness signal
 
@@ -184,7 +190,7 @@ An aggressive list of what is *not* the intent-shape: frameworks, mechanics, pla
 
 **The document is in service of the shape, not the other way around.** If writing isn't making the shape clearer, stop writing and go feel the shape.
 
-**Resist methodology trap.** Three sections. Don't grow them out of cleverness — grow them out of use.
+**Resist methodology trap.** Four sections. Don't grow them out of cleverness — grow them out of use.
 
 **Plant one seed.** Naming the whole primitive set up front is felting. Name the first seed — the smallest primitive that alone proves the thesis — and earn each next seed by the last one's growth.
 
@@ -196,6 +202,6 @@ An aggressive list of what is *not* the intent-shape: frameworks, mechanics, pla
 
 ## Output
 
-A single markdown file per project, structured per `assets/template.md`. Changelog optional — add it if iteration cycles are producing document changes worth tracking.
+Two layers per project. The full working doc — `.ai/intent-shape/<project>.md`, structured per `assets/template.md` — is the scratchpad: all four sections, seeds, scaffolding register, changelog. The distilled human artifacts — `docs/VISION.md` + `docs/REQUIREMENTS.md`, rendered by Phase 3 — are what humans and cold sessions read; keep them in sync with the full doc in the same commit. Changelog optional — add it if iteration cycles are producing document changes worth tracking.
 
 For worked examples across different domains, see `references/examples/`.
