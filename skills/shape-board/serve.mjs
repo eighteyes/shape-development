@@ -5,6 +5,7 @@
 //   - inject it into board.html and serve on a local port
 //   - open the browser (macOS `open`; caller can visit the URL otherwise)
 //   - accept POST /submit { dispositions, invalidated, escalated }, print it to stdout as JSON, exit 0
+//   - accept POST /checkpoint {…same shape…}, write it to WK_BOARD_OUT atomically, keep serving
 //   - all diagnostics go to stderr so stdout is a clean JSON round-trip for the calling agent
 
 import http from 'node:http';
@@ -107,6 +108,38 @@ function main() {
     if (req.method === 'GET' && req.url === '/') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(html);
+      return;
+    }
+    // Mid-session checkpoint. A board the human works for an hour keeps all of
+    // it in page memory until the final submit; a closed tab or a reload then
+    // costs every vote. Boards that autosave POST here after each disposition:
+    // the current state is written to WK_BOARD_OUT atomically and the server
+    // keeps serving. No stdout write — stdout stays a clean single round-trip.
+    if (req.method === 'POST' && req.url === '/checkpoint') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        if (!OUT_FILE) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":false,"reason":"no WK_BOARD_OUT"}');
+          return;
+        }
+        try {
+          JSON.parse(body);                       // never overwrite a good file with garbage
+          // Suffix must not collide with a caller's own temp name. Callers
+          // conventionally redirect the final submit to "<out>.partial" and mv
+          // it on success; renaming that same path out from under an open shell
+          // fd leaves their mv with no source and fails the run.
+          writeFileSync(OUT_FILE + '.ckpt.tmp', body);
+          renameSync(OUT_FILE + '.ckpt.tmp', OUT_FILE);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end('{"ok":true}');
+        } catch (e) {
+          console.error(`shape-board: checkpoint failed — ${e.message}`);
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: String(e) }));
+        }
+      });
       return;
     }
     if (req.method === 'POST' && req.url === '/submit') {

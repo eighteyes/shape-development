@@ -31,6 +31,11 @@
   .card { flex:1 1 0; min-width:0; background:var(--panel); border:2px solid var(--edge); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:10px; }
   .card.sel { border-color:var(--win); box-shadow:0 0 0 2px var(--win) inset; }
   .card .selmark { color:var(--win); font-weight:700; font-size:11px; }
+  .card.doomed { border-color:var(--weak); box-shadow:0 0 0 2px var(--weak) inset; opacity:.75; }
+  .card .tags { display:flex; flex-wrap:wrap; gap:4px; }
+  .card .tag { background:var(--chip); color:var(--dim); border-radius:4px; padding:1px 6px; font-size:10px; }
+  .card .tag.on { background:var(--accent); color:#0f1116; font-weight:700; }
+  .rank.dead { opacity:.4; text-decoration:line-through; }
   #mode { color:var(--win); font-weight:700; }
   .card .side { font-size:11px; text-transform:uppercase; letter-spacing:.08em; color:var(--accent); font-weight:700; }
   .card .label { font-size:17px; font-weight:700; word-break:break-word; }
@@ -71,11 +76,47 @@ const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
 const head = PAYLOAD.head || {};
 const items = (PAYLOAD.batch || []).map((it, i) => ({
   i, label: it.label, audio: it.audio || [], text: it.text || null, note: it.note || null,
-  rating: 1500, wins: 0, losses: 0, ties: 0, weak: 0, comparisons: 0, escalate: false,
+  // seeded from the payload when a prior run left standings there, so a ranking
+  // survives across sittings instead of restarting every card at even odds
+  rating: it.rating ?? 1500, wins: it.wins || 0, losses: it.losses || 0, ties: it.ties || 0,
+  weak: it.weak || 0, comparisons: it.comparisons || 0, escalate: false,
+  tags: it.tags || [],                            // cohort keys — pair like against like
+  eliminated: !!it.eliminated,                    // banished: never drawn, never scored again
+  moreAudio: !!it.moreAudio,                      // "send me more samples of this one"
+  sources: it.sources | 0,                        // leading samples that are SOURCE, hidden behind O
+  clipNames: it.clipNames || null,                // labels for the derived samples, in order
 }));
 const N = items.length;
 const PER = Math.max(2, Math.min(9, head.perRound || 2));   // contenders per round (2..9)
-const K = 32;                                               // ELO sensitivity
+const K = 32;                                               // ELO sensitivity (display/back-compat)
+// ASYMMETRIC by default: a loss costs three times what a win pays. Losers sink fast and the
+// top stays tightly packed, which is where the hard judging is. head.winK/head.lossK override.
+const WIN_K  = head.winK  ?? 16;
+const LOSS_K = head.lossK ?? 48;
+// cohort pairing: draw each round from ONE tag, so like is judged against like. The tag is
+// chosen by the mean rating of its LIVE members (winners' tags get more airtime), with an
+// exploration floor so an unseen tag still surfaces. G toggles it off for global pairing.
+const HAS_TAGS = items.some(it => it.tags.length);
+// A card may carry SOURCE material and DERIVED material — recordings of a voice,
+// and syntheses made from them. When the derived clips are the thing being
+// chosen, the sources are evidence about it rather than candidates themselves,
+// and showing both multiplies what the ear must hold in one round. `sources: N`
+// on a card marks its first N samples as source; those hide, and O reveals them.
+// Declared HERE, above the legend that reads HAS_SOURCES: a const used before
+// its declaration throws on load and the board renders nothing at all.
+let showAllClips = false;
+function sourceCount(it){ return Math.max(0, Math.min(it.sources | 0, it.audio.length)); }
+const HAS_SOURCES = (PAYLOAD.batch || []).some(c => (c.sources | 0) > 0);
+// Samples for one card, honouring the toggle. Each entry keeps its original
+// index so a hidden clip does not renumber the ones still shown.
+function visibleClips(it){
+  const all = it.audio.map((src, j) => ({ src, j }));
+  const n = sourceCount(it);
+  if (showAllClips || !n || n >= all.length) return all;
+  return all.slice(n);
+}
+let cohortMode = HAS_TAGS;
+let cohortTag = null;
 // select keys: crown card i. For PER<=5 use the high number row (6..0) so low numbers stay "play".
 const NUMROW = ['1','2','3','4','5','6','7','8','9','0'];
 const PLAY_KEYS = NUMROW.slice(0, PER);
@@ -87,6 +128,8 @@ let group = [];                                             // current contender
 let lastKey = '';
 let tieMode = false;                                        // ↑ toggles; while on, crown keys multi-select co-winners
 let tieSet = new Set();                                     // slot indices selected as co-winners
+let markMode = null;                                        // 'elim' | 'more' — crown keys mark, same key commits
+let markSet = new Set();                                    // slot indices marked in the active mark mode
 const history = [];                                         // undo stack: state snapshots taken before each vote
 
 function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
@@ -95,16 +138,50 @@ document.getElementById('title').textContent = head.title || ('Pick the best of 
 document.getElementById('frontier').textContent = head.frontier || '';
 document.getElementById('legend').innerHTML =
   '<kbd>'+PLAY_KEYS.join('</kbd><kbd>')+'</kbd> play (toggle samples) · <kbd>'+PICK_KEYS.join('</kbd><kbd>')+'</kbd> crown · '
-  + '<kbd>↑</kbd> tie-mode · <kbd>↓</kbd> skip · <kbd>X</kbd> all weak · <kbd>U</kbd> undo · <kbd>Space</kbd> stop · <kbd>N</kbd> note · <kbd>E</kbd> escalate · <kbd>⏎</kbd> finish';
+  + '<kbd>↑</kbd> tie · <kbd>↓</kbd> skip/cancel · <kbd>X</kbd> eliminate · <kbd>A</kbd> more audio · '
+  + (HAS_TAGS ? '<kbd>G</kbd> cohort · ' : '')
+  + (HAS_SOURCES ? '<kbd>O</kbd> sources · ' : '')
+  + '<kbd>U</kbd> undo · <kbd>Space</kbd> stop · <kbd>N</kbd> note · <kbd>E</kbd> escalate · <kbd>⏎</kbd> finish';
 
-// ---- pairing: the PER least-compared items (jittered), avoid exact-repeat group ----
+// ---- pairing ----
+const live = () => items.filter(it => !it.eliminated);
+
+// pick the cohort tag: mean rating of a tag's live members, with an exploration floor so a
+// never-heard tag still gets drawn. Only tags with enough live members to fill a round qualify.
+function pickCohort(){
+  const pool = live();
+  const byTag = {};
+  pool.forEach(it => it.tags.forEach(t => (byTag[t] = byTag[t] || []).push(it)));
+  // a tag carried by almost everything separates nothing — cohorting on it is just global
+  // pairing wearing a label. Require enough members to fill a round, but under a share ceiling.
+  const CEIL = (head.cohortCeiling ?? 0.6) * pool.length;
+  const eligible = Object.keys(byTag).filter(t => byTag[t].length >= PER && byTag[t].length <= CEIL);
+  if (!eligible.length) return null;
+  // COVERAGE GUARD: cohorts must reach most of the pool. Tags that between them cover a
+  // sliver (the gwa case — 'approved' on all 186, then two tags of 12 and 7) would pit the
+  // same handful against each other forever while the body of the pool is never drawn.
+  const covered = new Set();
+  eligible.forEach(t => byTag[t].forEach(it => covered.add(it)));
+  if (covered.size < (head.cohortCoverage ?? 0.5) * pool.length) return null;
+  const score = t => {
+    const m = byTag[t];
+    const mean = m.reduce((s, x) => s + x.rating, 0) / m.length;
+    const unseen = m.reduce((s, x) => s + (x.comparisons ? 0 : 1), 0) / m.length;
+    return mean + unseen * 120 + Math.random() * 60;      // rating + unheard bonus + jitter
+  };
+  return eligible.sort((a, b) => score(b) - score(a))[0];
+}
+
 function pickGroup(){
-  if (N < PER) return items.slice();
+  const pool = live();
+  if (pool.length <= PER) { cohortTag = null; return pool.slice(); }
   let g;
   for (let tries = 0; tries < 6; tries++) {
-    const pool = [...items].sort((p,q) => p.comparisons - q.comparisons || Math.random() - 0.5);
-    // take a jittered window from the least-compared front so groups vary round to round
-    const front = pool.slice(0, Math.min(N, PER + 4));
+    cohortTag = cohortMode ? pickCohort() : null;
+    const from = cohortTag ? pool.filter(it => it.tags.includes(cohortTag)) : pool;
+    const sorted = [...from].sort((p,q) => p.comparisons - q.comparisons || Math.random() - 0.5);
+    // jittered window off the least-compared front so groups vary round to round
+    const front = sorted.slice(0, Math.min(sorted.length, PER + 4));
     g = front.sort(() => Math.random() - 0.5).slice(0, PER);
     const key = g.map(x => x.i).sort((a,b)=>a-b).join('-');
     if (key !== lastKey) { lastKey = key; break; }
@@ -115,16 +192,22 @@ function pickGroup(){
 function expected(ra, rb){ return 1 / (1 + Math.pow(10, (rb - ra) / 400)); }
 function pairResult(a, b, sa){                  // sa = score for a (1 win / 0 loss / .5 tie)
   const ea = expected(a.rating, b.rating);
-  a.rating += K * (sa - ea);
-  b.rating += K * ((1 - sa) - (1 - ea));
+  // asymmetric: the winner's gain is scaled by WIN_K, the loser's drop by LOSS_K. A tie
+  // (sa = .5) is scored on the mean of the two so it stays neutral rather than punitive.
+  const kA = sa > 0.5 ? WIN_K : sa < 0.5 ? LOSS_K : (WIN_K + LOSS_K) / 2;
+  const kB = sa < 0.5 ? WIN_K : sa > 0.5 ? LOSS_K : (WIN_K + LOSS_K) / 2;
+  a.rating += kA * (sa - ea);
+  b.rating += kB * ((1 - sa) - (1 - ea));
 }
 
 // ---- audio ----
 let audioEls = [];
 let clipToggle = {};                              // slot -> which clip the next play-key press uses (toggles 1↔2)
 function stopAll(){ audioEls.forEach(a => { a.pause(); a.currentTime = 0; }); document.querySelectorAll('.clip button').forEach(x=>x.classList.remove('playing')); }
-function playCard(slot){                          // play ONE clip; repeated presses toggle between samples 1 and 2
+function playCard(slot){                          // play ONE clip; repeated presses cycle the card's visible samples
   stopAll();
+  // Only rendered audio elements exist, so hidden source clips are already out
+  // of this list and the play key cycles exactly what the eye can see.
   const els = audioEls.filter(a => Number(a.dataset.slot) === slot);
   if (!els.length) return;
   const idx = (clipToggle[slot] || 0) % els.length;
@@ -139,17 +222,37 @@ function playCard(slot){                          // play ONE clip; repeated pre
 function render(){
   const arena = document.getElementById('arena'); arena.innerHTML = '';
   group.forEach((it, slot) => {
-    const card = document.createElement('div'); card.className = 'card' + (tieMode && tieSet.has(slot) ? ' sel' : '');
+    const marked = markMode && markSet.has(slot);
+    const card = document.createElement('div');
+    card.className = 'card' + ((tieMode && tieSet.has(slot)) || marked ? ' sel' : '')
+                   + (marked && markMode === 'elim' ? ' doomed' : '');
     let clips = '';
-    it.audio.forEach((src, j) => {
+    const nSrc = sourceCount(it);
+    visibleClips(it).forEach(({src, j}) => {
       const id = slot + '-' + j;
-      clips += '<div class="clip"><button data-for="'+id+'" data-slot="'+slot+'">▶ clip '+(j+1)+'</button>'
+      // Derived clips are numbered within their own run, so the labels read
+      // 1..N over the things actually being compared.
+      const label = (nSrc && j >= nSrc)
+        ? ('▶ ' + (it.clipNames ? it.clipNames[j - nSrc] || (j - nSrc + 1) : (j - nSrc + 1)))
+        : ('▶ src ' + (j + 1));
+      clips += '<div class="clip"><button data-for="'+id+'" data-slot="'+slot+'">'+label+'</button>'
         + '<audio data-slot="'+slot+'" data-id="'+id+'" src="'+esc(src)+'" preload="none" controls></audio></div>';
     });
-    card.innerHTML = '<div class="side">'+AZ[slot]+(tieMode && tieSet.has(slot) ? ' <span class="selmark">✓ co-winner</span>' : '')+'</div>'
+    if (nSrc && !showAllClips) {
+      clips += '<div class="meta">' + nSrc + ' source clip'
+             + (nSrc > 1 ? 's' : '') + ' hidden — <kbd>O</kbd></div>';
+    }
+    const mark = marked
+      ? (markMode === 'elim' ? ' <span class="selmark" style="color:var(--weak)">✖ eliminate</span>'
+                             : ' <span class="selmark">♪ more audio</span>')
+      : (tieMode && tieSet.has(slot) ? ' <span class="selmark">✓ co-winner</span>' : '');
+    card.innerHTML = '<div class="side">'+AZ[slot]+mark+'</div>'
       + '<div class="label">'+esc(it.label)+'</div>'
+      + (it.tags.length ? '<div class="tags">'+it.tags.map(t =>
+          '<span class="tag'+(t===cohortTag?' on':'')+'">'+esc(t)+'</span>').join('')+'</div>' : '')
       + (it.text ? '<div class="meta">'+esc(it.text)+'</div>' : '')
-      + '<div class="meta">elo '+Math.round(it.rating)+' · '+it.comparisons+' seen</div>'
+      + '<div class="meta">elo '+Math.round(it.rating)+' · '+it.comparisons+' seen'
+      + (it.moreAudio ? ' · <span style="color:var(--accent)">♪ more requested</span>' : '')+'</div>'
       + (it.note ? '<div class="note">✎ '+esc(it.note)+'</div>' : '')
       + '<div class="clips">' + clips
       + '<div class="keyhint"><span class="play">play '+PLAY_KEYS[slot]+'</span><span class="pick">crown '+PICK_KEYS[slot]+'</span></div></div>';
@@ -158,21 +261,39 @@ function render(){
   audioEls = Array.from(document.querySelectorAll('audio'));
   document.querySelectorAll('.clip button').forEach(btn => btn.onclick = () => playCard(Number(btn.dataset.slot)));
   // live standings
-  const ranked = [...items].sort((p,q) => q.rating - p.rating);
+  const ranked = live().sort((p,q) => q.rating - p.rating);
+  const dead = items.filter(it => it.eliminated);
   const rail = document.getElementById('rankings'); rail.innerHTML = '';
   const inGroup = new Set(group);
   ranked.forEach((it, r) => {
     const el = document.createElement('div');
     el.className = 'rank' + (inGroup.has(it) ? ' live' : '');
-    el.innerHTML = '<span><span class="r">'+(r+1)+'.</span> '+esc(it.label)+(it.escalate?' <span style="color:var(--esc)">▸</span>':'')+(it.weak?' <span style="color:var(--weak)">▽'+it.weak+'</span>':'')+'</span>'
+    el.innerHTML = '<span><span class="r">'+(r+1)+'.</span> '+esc(it.label)+(it.escalate?' <span style="color:var(--esc)">▸</span>':'')+(it.moreAudio?' <span style="color:var(--accent)">♪</span>':'')+'</span>'
       + '<span class="r">'+Math.round(it.rating)+' · '+it.wins+'-'+it.losses+(it.ties?'-'+it.ties:'')+'</span>';
     rail.appendChild(el);
   });
-  document.getElementById('mode').textContent = tieMode
-    ? '● TIE MODE — '+PICK_KEYS.join('')+' toggle co-winners ('+tieSet.size+' picked) · ↑ commit · ↓ cancel'
-    : '';
+  if (dead.length) {                              // eliminated stay visible but struck — undo needs a target
+    const h = document.createElement('div');
+    h.className = 'r'; h.style.cssText = 'margin-top:10px;opacity:.7';
+    h.textContent = 'eliminated ('+dead.length+')';
+    rail.appendChild(h);
+    dead.forEach(it => {
+      const el = document.createElement('div');
+      el.className = 'rank dead';
+      el.innerHTML = '<span>'+esc(it.label)+'</span><span class="r">'+Math.round(it.rating)+'</span>';
+      rail.appendChild(el);
+    });
+  }
+  document.getElementById('mode').textContent =
+      markMode === 'elim' ? '✖ ELIMINATE MODE — '+PICK_KEYS.join('')+' mark ('+markSet.size+' marked) · X commits · ↓ cancels'
+    : markMode === 'more' ? '♪ MORE-AUDIO MODE — '+PICK_KEYS.join('')+' mark ('+markSet.size+' marked) · A commits · ↓ cancels'
+    : tieMode ? '● TIE MODE — '+PICK_KEYS.join('')+' toggle co-winners ('+tieSet.size+' picked) · ↑ commit · ↓ cancel'
+    : (cohortTag ? '◆ cohort: '+cohortTag : '');
   document.getElementById('prog').style.width = Math.min(100, votes.length / TARGET * 100) + '%';
-  document.getElementById('count').innerHTML = '<b>'+votes.length+'</b> rounds · ~'+TARGET+' suggested · best-of-'+PER+' · undo:'+history.length;
+  const cnt = document.getElementById('count');
+  cnt.dataset.base = votes.length+' rounds · '+live().length+'/'+N+' still in · best-of-'+PER
+    +(cohortMode ? ' · cohort' : '')+' · undo:'+history.length;
+  cnt.textContent = cnt.dataset.base + ' · ' + (cnt.dataset.save || 'not yet saved');
 }
 
 function nextRound(autoplay){
@@ -181,13 +302,15 @@ function nextRound(autoplay){
   tieMode = false; tieSet.clear();
   group = pickGroup();
   render();
+  if (autoplay) autosave();                       // autoplay is true only after a real vote
   if (autoplay && group[0] && group[0].audio.length) { try { playCard(0); } catch {} }
 }
 
 // snapshot every mutable field + the group + votes length BEFORE a vote, so undo() rolls back exactly
 function snapshot(){
   history.push({
-    st: items.map(it => ({ r:it.rating, w:it.wins, l:it.losses, t:it.ties, k:it.weak, c:it.comparisons, e:it.escalate, n:it.note })),
+    st: items.map(it => ({ r:it.rating, w:it.wins, l:it.losses, t:it.ties, k:it.weak, c:it.comparisons,
+                           e:it.escalate, n:it.note, x:it.eliminated, m:it.moreAudio })),
     g: group.map(x => x.i), v: votes.length,
   });
   if (history.length > 100) history.shift();
@@ -196,10 +319,11 @@ function undo(){
   if (!history.length) return;
   const s = history.pop();
   s.st.forEach((o, i) => { const it = items[i];
-    it.rating=o.r; it.wins=o.w; it.losses=o.l; it.ties=o.t; it.weak=o.k; it.comparisons=o.c; it.escalate=o.e; it.note=o.n; });
+    it.rating=o.r; it.wins=o.w; it.losses=o.l; it.ties=o.t; it.weak=o.k; it.comparisons=o.c;
+    it.escalate=o.e; it.note=o.n; it.eliminated=o.x; it.moreAudio=o.m; });
   group = s.g.map(i => items[i]);                 // return to the exact group you voted on
   votes.length = s.v;
-  tieMode = false; tieSet.clear(); clipToggle = {};
+  tieMode = false; tieSet.clear(); markMode = null; markSet.clear(); clipToggle = {};
   stopAll(); render();
 }
 
@@ -224,11 +348,25 @@ function commitTie(){                             // multiple co-winners: each b
   votes.push({ type:'tie-best', winners: winners.map(x=>x.label), over: losers.map(x=>x.label) });
   nextRound(true);
 }
-function allWeak(){                               // demote every contender (your "none deserve to advance")
+function commitElim(){                            // nuke from orbit: out of the pool for good
+  const doomed = [...markSet].sort((a,b)=>a-b).map(s => group[s]).filter(Boolean);
+  if (!doomed.length) { markMode = null; markSet.clear(); render(); return; }
   snapshot();
-  group.forEach(it => { it.weak++; it.losses++; it.comparisons++; it.rating -= K * 0.75; });
-  votes.push({ type:'weak', cards: group.map(x=>x.label) });
+  doomed.forEach(it => { it.eliminated = true; });
+  votes.push({ type:'eliminate', cards: doomed.map(x=>x.label) });
+  markMode = null; markSet.clear();
+  if (!live().length) { render(); hud('every candidate eliminated — ⏎ to submit'); return; }
   nextRound(true);
+}
+function commitMore(){                            // "send me more samples of this one"
+  const picked = [...markSet].sort((a,b)=>a-b).map(s => group[s]).filter(Boolean);
+  if (!picked.length) { markMode = null; markSet.clear(); render(); return; }
+  snapshot();
+  picked.forEach(it => { it.moreAudio = true; });
+  votes.push({ type:'more-audio', cards: picked.map(x=>x.label) });
+  markMode = null; markSet.clear();
+  render(); autosave();                           // a request is not a judgement — same round stays
+  hud('A → more audio requested for '+picked.map(x=>x.label).join(', '));
 }
 function skip(){ snapshot(); nextRound(true); }
 
@@ -243,7 +381,12 @@ document.addEventListener('keydown', (e) => {
     const pi = PLAY_KEYS.indexOf(k); if (pi !== -1 && pi < group.length) { playCard(pi); hud('key '+k+' → play card '+AZ[pi]+' ('+(group[pi]?group[pi].label:'?')+')'); e.preventDefault(); return; }
     const ci = PICK_KEYS.indexOf(k);
     if (ci !== -1 && ci < group.length) {
-      if (tieMode) { tieSet.has(ci) ? tieSet.delete(ci) : tieSet.add(ci); render(); hud('key '+k+' → toggle co-winner '+AZ[ci]+' ('+tieSet.size+' picked) — ↑ to commit'); }
+      if (markMode) {
+        markSet.has(ci) ? markSet.delete(ci) : markSet.add(ci); render();
+        hud('key '+k+' → '+(markMode==='elim'?'mark for ELIMINATION ':'request more audio for ')+AZ[ci]
+            +' ('+markSet.size+' marked) — '+(markMode==='elim'?'X':'A')+' to commit');
+      }
+      else if (tieMode) { tieSet.has(ci) ? tieSet.delete(ci) : tieSet.add(ci); render(); hud('key '+k+' → toggle co-winner '+AZ[ci]+' ('+tieSet.size+' picked) — ↑ to commit'); }
       else { const lbl = group[ci].label; crown(ci); hud('key '+k+' → crowned '+lbl+' · advanced'); }
       e.preventDefault(); return;
     }
@@ -251,9 +394,37 @@ document.addEventListener('keydown', (e) => {
       if (tieMode) { commitTie(); hud('↑ → committed tie'); } else { tieMode = true; tieSet.clear(); render(); hud('↑ → TIE MODE on — pick co-winners with '+PICK_KEYS.join('')+', ↑ commits'); }
       e.preventDefault(); return;
     }
-    if (k === 'ArrowDown') { if (tieMode) { tieMode = false; tieSet.clear(); render(); hud('↓ → tie mode cancelled'); } else { skip(); hud('↓ → skipped round'); } e.preventDefault(); return; }
-    if (k === 'x' || k === 'X') { allWeak(); hud('X → all weak, group demoted · advanced'); e.preventDefault(); return; }
+    if (k === 'ArrowDown') {
+      if (markMode) { const m = markMode; markMode = null; markSet.clear(); render(); hud('↓ → '+m+' mode cancelled'); }
+      else if (tieMode) { tieMode = false; tieSet.clear(); render(); hud('↓ → tie mode cancelled'); }
+      else { skip(); hud('↓ → skipped round (nobody scored)'); }
+      e.preventDefault(); return;
+    }
+    if (k === 'x' || k === 'X') {
+      if (markMode === 'elim') { const n = markSet.size; commitElim(); hud('X → eliminated '+n+' · '+live().length+' left in the pool'); }
+      else { markMode = 'elim'; markSet.clear(); tieMode = false; render(); hud('X → ELIMINATE mode — mark with '+PICK_KEYS.join('')+', X commits, ↓ cancels'); }
+      e.preventDefault(); return;
+    }
+    if (k === 'a' || k === 'A') {
+      if (markMode === 'more') { commitMore(); }
+      else { markMode = 'more'; markSet.clear(); tieMode = false; render(); hud('A → MORE-AUDIO mode — mark with '+PICK_KEYS.join('')+', A commits, ↓ cancels'); }
+      e.preventDefault(); return;
+    }
+    if (k === 'g' || k === 'G') {
+      if (!HAS_TAGS) { hud('G → no tags on this batch, cohort pairing unavailable'); return; }
+      cohortMode = !cohortMode; nextRound(false);
+      hud('G → cohort pairing '+(cohortMode ? 'ON — like judged against like' : 'OFF — drawing from the whole pool'));
+      e.preventDefault(); return;
+    }
     if (k === 'Enter') { hud('⏎ → submitting…'); submit(); e.preventDefault(); return; }
+    if (k === 'o' || k === 'O') {
+      if (!HAS_SOURCES) { hud('O → no source clips on this board'); return; }
+      showAllClips = !showAllClips;
+      clipToggle = {};                            // renumbered clips → restart the cycle
+      stopAll(); render();
+      hud('O → source clips ' + (showAllClips ? 'SHOWN' : 'hidden'));
+      e.preventDefault(); return;
+    }
     if (k === 'e' || k === 'E') { group.forEach(it => it.escalate = true); render(); hud('E → escalated group'); return; }
     if (k === 'n' || k === 'N') { addNote(); return; }
     hud('key "'+k+'" → no binding');
@@ -272,15 +443,45 @@ function addNote(){
   if (t != null) { it.note = t.trim() || null; render(); }
 }
 
+function currentResult(){
+  // survivors rank first, in rating order; eliminated trail them and never enter `ranking`
+  const alive = live().sort((p,q) => q.rating - p.rating);
+  const dead  = items.filter(it => it.eliminated).sort((p,q) => q.rating - p.rating);
+  const row = it => ({ label: it.label, rating: Math.round(it.rating), tags: it.tags,
+    wins: it.wins, losses: it.losses, ties: it.ties, weak: it.weak,
+    comparisons: it.comparisons, note: it.note, escalate: it.escalate,
+    eliminated: it.eliminated, more_audio: it.moreAudio });
+  return {
+    dispositions: [...alive, ...dead].map(row),
+    ranking: alive.map(it => it.label),
+    votes,
+    escalated: items.filter(it => it.escalate).map(it => it.label),
+    eliminated: dead.map(it => it.label),
+    more_audio: items.filter(it => it.moreAudio).map(it => it.label),
+  };
+}
+
+// Fire after every disposition. Without this the whole ranking lives in page
+// memory until ⏎, so a closed tab throws away the entire sitting.
+let saveSeq = 0;
+function autosave(){
+  const seq = ++saveSeq;
+  fetch('/checkpoint', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify(currentResult()) })
+    .then(r => r.json())
+    .then(j => { if (seq === saveSeq) setSaveState(j && j.ok ? 'saved' : 'NOT SAVED'); })
+    .catch(() => { if (seq === saveSeq) setSaveState('NOT SAVED'); });
+}
+function setSaveState(s){
+  const el = document.getElementById('count'); if (!el) return;
+  el.dataset.save = s;
+  el.textContent = (el.dataset.base || '') + ' · ' + s;
+}
+
 function submit(){
   stopAll();
-  const ranked = [...items].sort((p,q) => q.rating - p.rating);
-  const dispositions = ranked.map(it => ({ label: it.label, rating: Math.round(it.rating),
-    wins: it.wins, losses: it.losses, ties: it.ties, weak: it.weak, comparisons: it.comparisons, note: it.note, escalate: it.escalate }));
-  const ranking = ranked.map(it => it.label);
-  const escalated = items.filter(it => it.escalate).map(it => it.label);
   fetch('/submit', { method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ dispositions, ranking, votes, escalated }) })
+    body: JSON.stringify(currentResult()) })
     .then(() => { document.body.innerHTML = '<div style="padding:40px;font:16px ui-monospace">Submitted '+votes.length+' rounds — close this tab.</div>'; });
 }
 

@@ -53,8 +53,9 @@ result to stdout. `WK_BOARD_TEMPLATE` selects the template:
   keepers, note, escalate. Review-and-extract, not editing. Payload: `{docText:"", head:{title,frontier}, batch:[{role, text}]}`. Returns `{dispositions, marked:[{i,role,text}], escalated}`.
 - `know-viz.html` — **graph-board**: a dependency graph rendered as nodes-by-type in columns with SVG depends_on edges; flag nodes (m), question dependencies (q), note, escalate — dispose-to-refine external context. Payload: `{docText:'', head:{title,frontier,types:[]}, batch:[{id,type,name,description,depends_on:[]}]}`. Returns `{dispositions, flagged, questioned, escalated}`.
 - `breadboard-board.html` — **Shape Up breadboard**: places/affordances/wiring — Places as columns, Affordances (ui/code) as nodes, wires_to as SVG edges (solid=control, dashed=data); comment (c), flag, question wiring, strike, escalate. Payload: `{docText:'', head:{title,frontier,places:[]}, batch:[{id,place,kind,name,control,description,wires_to:[{to,flow}]}]}`. Returns `{dispositions, comments, flagged, struck, questioned, escalated}`.
-- `duel-board.html` — **best-of-N ELO ranker** ("quick voter") / general **swipe-sort surface**: the go-to board for any Tinder-style rapid disposal over a media or candidate batch (images, clips, audio, options) — not just ranking. Sort a batch into a total ranking by many small rounds where the human crowns the best of `N` contenders shown together (audio and/or text), instead of one absolute pass. The reusable gesture grammar that makes it fast: **LOW keys preview, HIGH keys commit** — auditioning a card can never accidentally dispose of it, one keypress commits, and undo makes mistakes cheap. Reach for this whenever the human must rapidly judge and dispose of media candidates by feel. `N = head.perRound` (default 2 = classic pairwise duel; larger `N` culls faster — the winner beats all others, so each round yields `N-1` pairwise ELO results). Client-side ELO (K=32); the next group is the `N` least-compared items (jittered). No full pass required — a live standings rail updates every round; the human submits whenever satisfied. Use to rank ≥ ~10 items where absolute scoring drifts but relative "which is better" is easy — especially **media** (voices, images, clips) that must be experienced, not read.
-  Keys: `1..N` play card i (repeat-press toggles between its samples) · `(N+1)..0` crown card i · `↑` **tie mode** (toggle on → crown-keys multi-select co-winners → `↑` commits: they tie at top and each beats the rest; `↓` cancels) · `↓` skip · `X` all-weak (demote every contender) · `U`/`Backspace` **undo** last vote (restores ratings + the exact group) · `Space` stop audio · `N` note · `E` escalate · `⏎` finish. Payload: `{docText:"", head:{title,frontier,perRound?}, batch:[{label, audio?:[url...], text?, note?}]}`. Returns `{dispositions:[{label, rating, wins, losses, ties, weak, comparisons, note, escalate}] (rank-sorted), ranking:[label...], votes:[{type, winner?|winners?, over?|cards?}], escalated}`.
+- `duel-board.html` — **best-of-N ELO ranker** ("quick voter") / general **swipe-sort surface**: the go-to board for any Tinder-style rapid disposal over a media or candidate batch (images, clips, audio, options) — not just ranking. Sort a batch into a total ranking by many small rounds where the human crowns the best of `N` contenders shown together (audio and/or text), instead of one absolute pass. The reusable gesture grammar that makes it fast: **LOW keys preview, HIGH keys commit** — auditioning a card can never accidentally dispose of it, one keypress commits, and undo makes mistakes cheap. Reach for this whenever the human must rapidly judge and dispose of media candidates by feel. `N = head.perRound` (default 2 = classic pairwise duel; larger `N` culls faster — the winner beats all others, so each round yields `N-1` pairwise ELO results). Client-side ELO, **asymmetric by default** (`head.winK` 16, `head.lossK` 48): a loss costs three times what a win pays, so weak candidates sink fast while the top stays packed — which is where the judging is hard. The next group is the `N` least-compared items (jittered), drawn from **one tag cohort** when items carry `tags` (like judged against like; `G` toggles). Cohort choice favours the tags of high-rated survivors, so the kinds you keep crowning get more airtime. It ignores any tag covering >60% of the pool (`head.cohortCeiling`) because such a tag separates nothing, and **auto-disables when the eligible tags together reach under half the pool** (`head.cohortCoverage`) — otherwise a sliver tag pits the same handful against each other forever while the body of the pool is never drawn. No full pass required — a live standings rail updates every round; the human submits whenever satisfied. Use to rank ≥ ~10 items where absolute scoring drifts but relative "which is better" is easy — especially **media** (voices, images, clips) that must be experienced, not read.
+  Keys: `1..N` play card i (repeat-press toggles between its samples) · `(N+1)..0` crown card i · `↑` **tie mode** (toggle on → crown-keys multi-select co-winners → `↑` commits: they tie at top and each beats the rest; `↓` cancels) · `↓` skip round / cancel any mode · `X` **eliminate mode** (crown-keys mark, `X` commits — marked cards leave the pool for good, are never drawn again and never enter `ranking`) · `A` **more-audio mode** (same marking gesture; records "send me more samples of this one" WITHOUT scoring or advancing) · `G` cohort pairing on/off · `U`/`Backspace` **undo** last vote (restores ratings, eliminations and the exact group) · `Space` stop audio · `N` note · `E` escalate · `⏎` finish. Payload: `{docText:"", head:{title,frontier,perRound?,winK?,lossK?,cohortCeiling?,cohortCoverage?}, batch:[{label, audio?:[url...], text?, tags?:[], note?, rating?, eliminated?, moreAudio?}]}`. Returns `{dispositions:[{label, rating, tags, wins, losses, ties, weak, comparisons, note, escalate, eliminated, more_audio}] (survivors rank-sorted, eliminated trailing), ranking:[label...] (survivors only), votes:[{type, winner?|winners?, over?|cards?}], escalated, eliminated:[label...], more_audio:[label...]}`. Test: `node test/monkey-duel.mjs` drives the real keydown handler and asserts asymmetric scoring, elimination-stays-eliminated, more-audio-does-not-score, cohort discipline and undo.
+  **Elimination replaced all-weak.** `X` used to demote every contender at once; nobody used it, and `↓` skip already covers "none of these deserve a round". Banishment is the gesture that actually shrinks the problem: ranking cost grows with pool size, so the cheapest round is the one never run.
   **Media serving:** set `WK_BOARD_STATIC=<dir>`; `audio[]`/`img` URLs are paths under it (e.g. `/aeriva-a.m4a`). serve.mjs then serves that dir (byte-range for `<audio>` seeking, traversal-guarded). Text-only rounds need no static root.
   **Reference launcher:** `~/projects/vta2/.ai/voice-duel/` (gen-payload.mjs + launch.sh) ranks 186 voice samples best-of-5 — the worked example this board was built from.
 - `voice-explorer.html` — **dimension explorer**: one measured batch viewed through many named
@@ -387,16 +388,43 @@ The loop (the human never returns to the chat console between rounds):
 
 ```
 1. write payload-N.json
-2. serve it in the BACKGROUND:  node "$SKILL/serve.mjs" payload-N.json > result-N.json
-   (the submit → exit 0 IS the wake signal — you are notified when the human hits Enter)
-3. on notification, read result-N.json  (the structured disposition)
-4. COMPOSE payload-(N+1).json from it — a fresh OFFER (never a commit)
-5. go to 2, until the human's disposition ends the loop
+2. serve it DETACHED (see below), then verify it answers and that its ppid is 1
+3. wait on the RESULT FILE, not on the process
+4. read result-N.json  (the structured disposition)
+5. COMPOSE payload-(N+1).json from it — a fresh OFFER (never a commit)
+6. go to 2, until the human's disposition ends the loop
 ```
 
-Use the harness's background-run + wake-on-exit (or Monitor watching `result-N.json`). **Hard
-invariant:** step 4 is *re-offer only*. An agent that acts on a disposition instead of
+**Hard invariant:** step 5 is *re-offer only*. An agent that acts on a disposition instead of
 re-boarding it violates inviolate #1 (the human's Enter is the only commit).
+
+### Serve it detached — `run_in_background: true` is NOT sufficient
+
+The board waits on a human, and a human takes minutes to hours. Anything the harness owns is
+reaped long before that. **`run_in_background: true` reaps the board too** — it is not just a
+manual-`nohup` problem. The kill arrives as `status: killed` on a log whose last line reads
+"waiting for human submit", which is indistinguishable from a crash and is not one, and the
+result file is left empty — which reads as *the human submitted nothing* rather than as the
+board never having survived to be answered.
+
+Detach it and prove it:
+
+```bash
+nohup ./run-board.sh payload.json result.json >/dev/null 2>&1 &   # inner script does the node call
+disown
+until curl -s -o /dev/null --max-time 1 "$URL"; do sleep 1; done   # it answers
+ps -o ppid= -p <pid>                                               # prints 1, or it is still reapable
+```
+
+`~/dotfiles/scripts/serve-detached <port> <cmd...>` does the double-fork for you (`--stop` to
+kill). Whichever route: **`ppid=1` is the check, and it is not optional.** `nohup cmd &` alone
+only reparents once the launching shell exits.
+
+Then wake on the result file — `Monitor` on `test -s result-N.json`, or poll it. Do NOT wait on
+the process; you no longer own it, so its exit is not your signal.
+
+Never re-serve without checking for a prior result first (see the truncation note under Health):
+a relaunch that reuses the same redirect target destroys a completed round before anyone reads it.
 
 **New-tab per round:** with the OS-assigned port each round opens a fresh tab. This is the
 safe default — do NOT pin `WK_BOARD_PORT` to force same-tab refresh, as a fixed port is a

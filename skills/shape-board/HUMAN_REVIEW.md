@@ -1,5 +1,49 @@
 # shape-board — Human Review
 
+## duel-board: eliminate, asymmetric ELO, tag cohorts, more-audio — 2026-08-14
+session: cedaa4a1-e5cf-4a25-9214-783cd38d395f
+
+- **Why:** ranking 600 voices by even-handed ELO is ~1,385 rounds of listening. The board also
+  drew strictly from the least-compared front, so at 600 items nobody is heard twice until round
+  120 — pure exploration, no convergence, and the human saw no repeat winners at all. Both are the
+  same defect: the board was built to produce a total ranking, but the human wants the best few.
+- **`X` is now eliminate, replacing all-weak** (unused; `↓` skip already covers "none of these").
+  Marked cards leave the pool for good, never redraw, and never enter `ranking` — they trail the
+  dispositions struck through so undo has a target. Shrinking the pool is the only move that beats
+  the superlinear cost of ranking it.
+- **Scoring is asymmetric** (`winK` 16, `lossK` 48): a loss costs three times a win. Losers sink
+  out of contention fast; the top stays packed, which is where the discrimination is wanted.
+- **Cohort pairing** draws each round from ONE tag, chosen by the mean rating of its live members
+  plus an unheard bonus — so the kinds the human keeps crowning get more airtime. Two guards, both
+  found against real data rather than reasoned: a tag covering >60% of the pool separates nothing
+  and is skipped; and if the eligible tags together cover under half the pool, cohorting disables
+  itself. The gwa voice set is exactly that case — 186/186 tagged `approved`, 177 `F`, leaving only
+  `varies` (12) and `M` (7) eligible. Without the coverage guard the board would have pitted those
+  19 against each other forever while 167 voices were never drawn.
+- **`A` requests more audio** for marked cards — a request, not a judgement, so it neither scores
+  nor advances the round. Rides out as `more_audio:[label]`.
+- **Reconcile is deliberately partial.** `vta2/.ai/voice-duel/gen-payload.mjs` now joins the
+  explorer's TAGS by label (1:1, 186/186 matched) but NOT its rating. The human does not trust that
+  metric; importing it would seed the ordering it is supposed to be judged against. Tags steer
+  pairing, duels earn the order.
+- **Test:** new `test/monkey-duel.mjs` drives the real keydown handler through the render output —
+  19 checks covering asymmetry, elimination persistence over 25 redraws, more-audio inertness,
+  cohort discipline, undo, and the submit contract. All pass.
+
+### Checklist
+- [ ] Run the duel board and confirm eliminate removes a voice permanently:
+```
+node ~/.claude/skills/shape-board/test/monkey-duel.mjs
+```
+Expect `all checks passed` and a `never drawn again over 25 rounds` line.
+
+- [ ] Confirm the real voice batch falls back to global pairing (its tags cannot cohort):
+```
+cd /Users/god/projects/vta2/.ai/voice-duel && ./launch.sh
+```
+Expect the footer to read `186 voices ... 186 tagged` and the header to show NO `◆ cohort:` line.
+If a cohort line appears, the coverage guard has regressed.
+
 ## Durable board launcher (serve-static.sh) — 2026-08-04
 session: 5510fdd6-acd2-4edb-9fb6-fa0194b7f4d5
 
@@ -357,3 +401,21 @@ yourself writing an on-page paragraph about which items do not fit; that paragra
 is proof the template is wrong. Corollary recorded: a uniform result should
 implicate the board before the human, because a surface that can only produce
 uniformity will. Playbook rule at `pb meta workflow` `[board-design]`.
+
+## 2026-08-13 — the async-loop section instructed the reaping trap (session dfee1cc3)
+
+Served an 18-row `grid-board` and lost it twice while the human was still reading.
+Both deaths arrived as `status: killed` on a log whose last line read "waiting for
+human submit", and left `result.json.partial` empty — the shape of a crash, and of
+a human who submitted nothing. Neither was true: `run_in_background: true` reaps the
+board, and the "Async loop" section said to serve it exactly that way.
+
+The detach rule was already in the playbook in three forms (`pb meta hitl`, since
+270e214b), including one that names `run_in_background` specifically. Following the
+skill correctly is what defeated it — skill text is not playbook-checked, so a skill
+can carry an instruction the store has already retired.
+
+Rewrote the async loop: serve detached, verify the board answers AND that its `ppid`
+is 1, then wake on the RESULT FILE rather than on a process no longer owned. Added
+the note that a relaunch over a live redirect target destroys a completed round.
+New playbook rule at `pb meta hitl` `[consultation-order]`.
