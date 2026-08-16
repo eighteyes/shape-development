@@ -45,6 +45,8 @@
   footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
   footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
   #arm { color:var(--warn); }
+  .playmark { opacity:.45; margin-left:.35em; }
+  .playmark.on { opacity:1; color:#6ee7a8; font-weight:700; }
 </style>
 </head>
 <body>
@@ -54,7 +56,7 @@
   <div class="wrap"><table><thead id="thead"></thead><tbody id="rows"></tbody></table></div>
 </div>
 <footer>
-  <div><kbd>1-5</kbd> pick column + advance · <kbd>0</kbd> clear · <kbd>↑↓</kbd> move · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div><kbd>space</kbd> play row <span id="audiohint" hidden></span>· <kbd>1-5</kbd> pick column + advance · <kbd>0</kbd> clear · <kbd>↑↓</kbd> move · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
   <div><span id="arm"></span> <span id="count"></span></div>
 </footer>
 <script>
@@ -94,7 +96,14 @@ function render(){
     const s = state[i];
     const tr = document.createElement('tr');
     tr.className = (i===focus?'focus ':'') + (s.choice==null?'open':'');
-    tr.innerHTML = '<td class="lbl">' + esc(it.label) + '</td>'
+    // A row may carry audio. It is played, never shown as a control: the board
+    // is driven from the keyboard and a visible <audio> would invite the mouse
+    // and steal the focus ring.
+    const auds = it.audio || [];
+    tr.innerHTML = '<td class="lbl">' + esc(it.label)
+        + (auds.length ? ' <span class="playmark" data-row="'+i+'">♪</span>' : '')
+        + auds.map((src,j) => '<audio data-row="'+i+'" data-j="'+j+'" preload="none" src="'+esc(src)+'"></audio>').join('')
+      + '</td>'
       + metaCols.map(m => '<td class="meta">' + esc((it.meta||{})[m.key]) + '</td>').join('')
       + cols.map((c,ci) => '<td class="ans"><span class="cell'
           + (s.choice===c.key?' on':'') + '">' + (ci+1) + '</span></td>').join('')
@@ -110,6 +119,32 @@ function render(){
   const f = document.querySelector('tr.focus'); if (f) f.scrollIntoView({block:'nearest'});
 }
 
+// Audio playback. Space plays the focused row and cycles its clips on repeat;
+// the number keys stay bound to the answer columns, which is the whole point of
+// this board. Moving rows stops whatever was playing, so the ear never lags the
+// cursor.
+let playing = null;
+const clipTurn = {};
+function stopAudio(){
+  if (playing){ playing.pause(); playing.currentTime = 0; playing = null; }
+  document.querySelectorAll('.playmark').forEach(m => m.classList.remove('on'));
+}
+function playRow(i){
+  const els = Array.from(document.querySelectorAll('audio[data-row="'+i+'"]'));
+  if (!els.length) return false;
+  stopAudio();
+  const t = (clipTurn[i] || 0) % els.length;
+  clipTurn[i] = t + 1;
+  playing = els[t];
+  const mark = document.querySelector('.playmark[data-row="'+i+'"]');
+  if (mark) mark.classList.add('on');
+  playing.currentTime = 0;
+  playing.play().catch(()=>{});
+  playing.onended = () => { if (mark) mark.classList.remove('on'); };
+  return true;
+}
+const HAS_AUDIO = (PAYLOAD.batch || []).some(it => (it.audio || []).length);
+
 function pick(n){
   const c = cols[n-1]; if (!c) return;
   state[focus].choice = c.key;
@@ -119,8 +154,9 @@ function pick(n){
 
 document.addEventListener('keydown', (e) => {
   const k = e.key;
-  if (k==='ArrowDown'){ focus=Math.min(items.length-1,focus+1); armed=false; render(); e.preventDefault(); return; }
-  if (k==='ArrowUp'){ focus=Math.max(0,focus-1); armed=false; render(); e.preventDefault(); return; }
+  if (k===' '){ if (playRow(focus)) e.preventDefault(); return; }
+  if (k==='ArrowDown'){ stopAudio(); focus=Math.min(items.length-1,focus+1); armed=false; render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ stopAudio(); focus=Math.max(0,focus-1); armed=false; render(); e.preventDefault(); return; }
   if (k==='Enter'){
     // Guard: an unanswered row must never ride out as a decision. First Enter arms.
     const open = state.filter(s=>s.choice==null).length;
