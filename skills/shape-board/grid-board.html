@@ -4,9 +4,12 @@
   Responsibilities:
     - render items as rows and the SHARED answer set as columns (a small multiple per row)
     - gesture: 1-5 pick that column for the focused row AND advance; 0 clears, ↑↓ move only
+    - head.multi:true switches 1-5 to TOGGLE (several columns per row, no auto-advance)
+    - x marks a row unusable — a defective item, kept out of the answer columns
     - hold the unanswered set explicitly — never let a silent row read as a choice
-    - POST { dispositions:[{label, choice, choice_label, choice_index, note, escalate}],
-             by_choice, unanswered, escalated }
+    - POST { dispositions:[{label, choice, choice_label, choice_index, choices,
+             choice_labels, unusable, note, escalate}], by_choice, unanswered,
+             unusable, escalated }
   For batches where every item takes the SAME small answer set — cards waste a screen each.
   Payload injected at the sentinel below.
 -->
@@ -41,6 +44,9 @@
   .lbl { white-space:nowrap; }
   .note { color:var(--custom); font-size:11px; }
   .escmark { color:var(--esc); }
+  .dead { color:var(--esc); font-size:11px; }
+  tr.dead td.lbl, tr.dead td.meta { opacity:.5; text-decoration:line-through; }
+  tr.dead td.ans { opacity:.3; }
   tr.open td:first-child::after { content:'·'; color:var(--warn); margin-left:6px; }
   footer { padding:8px 16px; border-top:1px solid var(--edge); background:#0f1116; font-size:12px; color:var(--dim); display:flex; justify-content:space-between; gap:16px; }
   footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
@@ -56,7 +62,7 @@
   <div class="wrap"><table><thead id="thead"></thead><tbody id="rows"></tbody></table></div>
 </div>
 <footer>
-  <div><kbd>space</kbd> play row <span id="audiohint" hidden></span>· <kbd>1-5</kbd> pick column + advance · <kbd>0</kbd> clear · <kbd>↑↓</kbd> move · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div><kbd>space</kbd> play row <span id="audiohint" hidden></span>· <span id="pickhint"></span> · <kbd>x</kbd> unusable · <kbd>0</kbd> clear · <kbd>↑↓</kbd> move · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
   <div><span id="arm"></span> <span id="count"></span></div>
 </footer>
 <script>
@@ -64,20 +70,28 @@ const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
 const head = PAYLOAD.head || {};
 const cols = (head.columns || []).slice(0, 5);      // the SHARED answer set — max 5, keys 1-5
 const metaCols = head.meta || [];                    // extra display-only columns, e.g. who / class
-const items = PAYLOAD.batch || [];                   // each: { label, meta?, note?, choice? }
+const items = PAYLOAD.batch || [];                   // each: { label, meta?, note?, choice?, choices? }
+const MULTI = !!head.multi;                          // 1-5 toggles instead of pick-and-advance
 
-// choice = null means UNANSWERED and stays that way. A row the human never touched is
-// never a disposition — the caller is handed it in unanswered[] instead.
+// An empty choices[] means UNANSWERED and stays that way. A row the human never touched is
+// never a disposition — the caller is handed it in unanswered[] instead. `unusable` is a
+// disposition in its own right: a defective item, answered but with no column to its name.
+const known = k => cols.some(c => c.key === k);
 const state = items.map(it => ({
-  choice: (it.choice != null && cols.some(c => c.key === it.choice)) ? it.choice : null,
+  choices: (it.choices || (it.choice != null ? [it.choice] : [])).filter(known).slice(0, MULTI ? 5 : 1),
+  unusable: !!it.unusable,
   note: it.note || null,
   escalate: false,
 }));
+const answeredAt = i => state[i].choices.length > 0 || state[i].unusable;
 let focus = 0, armed = false;
 
 function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 document.getElementById('title').textContent = head.title || 'grid — one row per item';
 document.getElementById('frontier').textContent = head.frontier || '';
+document.getElementById('pickhint').innerHTML = MULTI
+  ? '<kbd>1-5</kbd> toggle tags (several per row)'
+  : '<kbd>1-5</kbd> pick column + advance';
 if (PAYLOAD.docText) {
   document.getElementById('doc').hidden = false;
   document.getElementById('doc').textContent = PAYLOAD.docText;
@@ -95,7 +109,7 @@ function render(){
   items.forEach((it, i) => {
     const s = state[i];
     const tr = document.createElement('tr');
-    tr.className = (i===focus?'focus ':'') + (s.choice==null?'open':'');
+    tr.className = (i===focus?'focus ':'') + (answeredAt(i)?'':'open') + (s.unusable?' dead':'');
     // A row may carry audio. It is played, never shown as a control: the board
     // is driven from the keyboard and a visible <audio> would invite the mouse
     // and steal the focus ring.
@@ -106,15 +120,18 @@ function render(){
       + '</td>'
       + metaCols.map(m => '<td class="meta">' + esc((it.meta||{})[m.key]) + '</td>').join('')
       + cols.map((c,ci) => '<td class="ans"><span class="cell'
-          + (s.choice===c.key?' on':'') + '">' + (ci+1) + '</span></td>').join('')
-      + '<td>' + (s.note?'<span class="note">✎ '+esc(s.note)+'</span> ':'')
+          + (s.choices.includes(c.key)?' on':'') + '">' + (ci+1) + '</span></td>').join('')
+      + '<td>' + (s.unusable?'<span class="dead">✗ unusable</span> ':'')
+              + (s.note?'<span class="note">✎ '+esc(s.note)+'</span> ':'')
               + (s.escalate?'<span class="escmark">▸</span>':'') + '</td>';
     body.appendChild(tr);
   });
 
-  const answered = state.filter(s=>s.choice!=null).length;
+  const answered = state.filter((_,i)=>answeredAt(i)).length;
   const open = items.length - answered;
-  document.getElementById('count').innerHTML = '<b>'+answered+'</b> answered · '+open+' open';
+  const dead = state.filter(s=>s.unusable).length;
+  document.getElementById('count').innerHTML = '<b>'+answered+'</b> answered · '+open+' open'
+    + (dead?' · '+dead+' unusable':'');
   document.getElementById('arm').textContent = armed ? '⏎ again to submit — '+open+' still open' : '';
   const f = document.querySelector('tr.focus'); if (f) f.scrollIntoView({block:'nearest'});
 }
@@ -145,10 +162,20 @@ function playRow(i){
 }
 const HAS_AUDIO = (PAYLOAD.batch || []).some(it => (it.audio || []).length);
 
+// Single mode is pick-and-move: one answer per row, so the cursor can travel on the pick.
+// Multi mode cannot advance — the human is still adding tags to this row — so it toggles
+// in place and leaves the move to ↑↓. Marking a row unusable clears its columns: a
+// defective item has no timbre to report, and a stale tag under ✗ would be read as one.
 function pick(n){
   const c = cols[n-1]; if (!c) return;
-  state[focus].choice = c.key;
-  focus = Math.min(items.length-1, focus+1);   // advance — the gesture is pick-and-move
+  const s = state[focus];
+  if (MULTI){
+    const at = s.choices.indexOf(c.key);
+    if (at >= 0) s.choices.splice(at, 1); else { s.choices.push(c.key); s.unusable = false; }
+  } else {
+    s.choices = [c.key]; s.unusable = false;
+    focus = Math.min(items.length-1, focus+1);
+  }
   armed = false; render();
 }
 
@@ -159,28 +186,36 @@ document.addEventListener('keydown', (e) => {
   if (k==='ArrowUp'){ stopAudio(); focus=Math.max(0,focus-1); armed=false; render(); e.preventDefault(); return; }
   if (k==='Enter'){
     // Guard: an unanswered row must never ride out as a decision. First Enter arms.
-    const open = state.filter(s=>s.choice==null).length;
+    const open = state.filter((_,i)=>!answeredAt(i)).length;
     if (open && !armed){ armed=true; render(); e.preventDefault(); return; }
     submit(); e.preventDefault(); return;
   }
   if (k>='1' && k<='5'){ pick(Number(k)); return; }
-  if (k==='0'){ state[focus].choice=null; armed=false; render(); return; }
+  if (k==='0'){ state[focus].choices=[]; state[focus].unusable=false; armed=false; render(); return; }
+  if (k==='x'){ const s=state[focus]; s.unusable=!s.unusable; if(s.unusable) s.choices=[];
+                focus=Math.min(items.length-1,focus+1); armed=false; render(); return; }
   if (k==='e'){ state[focus].escalate=!state[focus].escalate; armed=false; render(); return; }
   if (k==='c'){ const t=window.prompt('Note on '+items[focus].label+':', state[focus].note||''); if(t!=null){ state[focus].note=t.trim()||null; } armed=false; render(); return; }
   armed=false; render();   // any other key cancels the arm
 });
 
 function submit(){
+  // choice/choice_label/choice_index stay populated from the FIRST pick so a single-answer
+  // caller reads an unchanged payload; choices[] is the full set and is what multi callers read.
   const dispositions = items.map((it,i)=>{
     const s = state[i];
-    const ci = s.choice==null ? -1 : cols.findIndex(c=>c.key===s.choice);
-    return { label:it.label, choice:s.choice, choice_label: ci<0?null:cols[ci].label,
-             choice_index: ci<0?null:ci, note:s.note||null, escalate:s.escalate };
+    const idx = s.choices.map(k=>cols.findIndex(c=>c.key===k)).filter(n=>n>=0);
+    const ci = idx.length ? idx[0] : -1;
+    return { label:it.label, choice: ci<0?null:cols[ci].key, choice_label: ci<0?null:cols[ci].label,
+             choice_index: ci<0?null:ci,
+             choices: idx.map(n=>cols[n].key), choice_labels: idx.map(n=>cols[n].label),
+             unusable: s.unusable, note:s.note||null, escalate:s.escalate };
   });
-  const by_choice = {}; cols.forEach(c => { by_choice[c.key] = items.filter((_,i)=>state[i].choice===c.key).map(it=>it.label); });
-  const unanswered = items.filter((_,i)=>state[i].choice==null).map(it=>it.label);
+  const by_choice = {}; cols.forEach(c => { by_choice[c.key] = items.filter((_,i)=>state[i].choices.includes(c.key)).map(it=>it.label); });
+  const unanswered = items.filter((_,i)=>!answeredAt(i)).map(it=>it.label);
+  const unusable = items.filter((_,i)=>state[i].unusable).map(it=>it.label);
   const escalated = items.filter((_,i)=>state[i].escalate).map(it=>it.label);
-  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dispositions,by_choice,unanswered,escalated})})
+  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dispositions,by_choice,unanswered,unusable,escalated})})
     .then(()=>{document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';});
 }
 render();
