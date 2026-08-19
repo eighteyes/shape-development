@@ -419,3 +419,27 @@ Rewrote the async loop: serve detached, verify the board answers AND that its `p
 is 1, then wake on the RESULT FILE rather than on a process no longer owned. Added
 the note that a relaunch over a live redirect target destroys a completed round.
 New playbook rule at `pb meta hitl` `[consultation-order]`.
+
+## forced-choice pair board — 2026-08-18
+
+Added `make-pair-board.py` and an entry in the template list.
+
+A blind test of two TTS blend recipes was boarded as sixteen independent rows,
+each answered keep or reject. Every one came back keep, because both recipes
+were acceptable and nothing in the surface made the human choose between them.
+The board measured acceptability where the question was preference.
+
+Rebuilt as eight rows, each carrying both candidates for one line, order
+randomised per row: the same clips split 4-2 with two marked unusable, which is
+a sign test rather than a wall of keeps.
+
+The generator stages both variants into one directory with `A_`/`B_` prefixes so
+a single `WK_BOARD_STATIC` serves them, records slot assignment in the key
+rather than the payload, and reports unmatched filenames instead of silently
+pairing the wrong things.
+
+Session: 4f3de876
+
+- [ ] Confirm the pattern earns a place, or delete it
+- [ ] Decide whether `same` and `both bad` should be the standard fourth and
+      third columns for every comparison board, not just this one
