@@ -53,6 +53,12 @@
   #arm { color:var(--warn); }
   .playmark { opacity:.45; margin-left:.35em; }
   .playmark.on { opacity:1; color:#6ee7a8; font-weight:700; }
+  /* Which clip of a multi-clip row is sounding. A row that toggles between two
+     takes is unjudgeable without this: the human hears a difference and cannot
+     say which side it came from. */
+  .clipdots { margin-left:.4em; letter-spacing:.12em; opacity:.45; }
+  .clipdots .d { opacity:.35; }
+  .clipdots .d.on { opacity:1; color:#6ee7a8; font-weight:700; }
 </style>
 </head>
 <body>
@@ -116,6 +122,12 @@ function render(){
     const auds = it.audio || [];
     tr.innerHTML = '<td class="lbl">' + esc(it.label)
         + (auds.length ? ' <span class="playmark" data-row="'+i+'">♪</span>' : '')
+        + (auds.length > 1
+             ? ' <span class="clipdots" data-row="'+i+'">'
+               + auds.map((_,j) => '<span class="d" data-row="'+i+'" data-j="'+j+'">'
+                                   + (j+1) + '</span>').join('')
+               + '</span>'
+             : '')
         + auds.map((src,j) => '<audio data-row="'+i+'" data-j="'+j+'" preload="none" src="'+esc(src)+'"></audio>').join('')
       + '</td>'
       + metaCols.map(m => '<td class="meta">' + esc((it.meta||{})[m.key]) + '</td>').join('')
@@ -145,6 +157,7 @@ const clipTurn = {};
 function stopAudio(){
   if (playing){ playing.pause(); playing.currentTime = 0; playing = null; }
   document.querySelectorAll('.playmark').forEach(m => m.classList.remove('on'));
+  document.querySelectorAll('.clipdots .d').forEach(d => d.classList.remove('on'));
 }
 function playRow(i){
   const els = Array.from(document.querySelectorAll('audio[data-row="'+i+'"]'));
@@ -155,9 +168,14 @@ function playRow(i){
   playing = els[t];
   const mark = document.querySelector('.playmark[data-row="'+i+'"]');
   if (mark) mark.classList.add('on');
+  const dot = document.querySelector('.clipdots .d[data-row="'+i+'"][data-j="'+t+'"]');
+  if (dot) dot.classList.add('on');
   playing.currentTime = 0;
   playing.play().catch(()=>{});
-  playing.onended = () => { if (mark) mark.classList.remove('on'); };
+  playing.onended = () => {
+    if (mark) mark.classList.remove('on');
+    if (dot) dot.classList.remove('on');
+  };
   return true;
 }
 const HAS_AUDIO = (PAYLOAD.batch || []).some(it => (it.audio || []).length);

@@ -443,3 +443,23 @@ Session: 4f3de876
 - [ ] Confirm the pattern earns a place, or delete it
 - [ ] Decide whether `same` and `both bad` should be the standard fourth and
       third columns for every comparison board, not just this one
+
+## grid-board: per-clip play indicator — 2026-08-19
+
+A row carrying two clips gave no sign of which one was sounding. On a
+forced-choice pair board that is disabling: the human hears a difference and
+cannot say which side it came from, so the answer is a guess about position.
+
+`grid-board.html` now renders `1 2` beside the ♪ on any row with more than one
+clip, lights the sounding index green, and clears it when playback ends or
+stops. Rows with a single clip are unchanged.
+
+Note: `test/monkey-grid.mjs` fails on this repo at HEAD, before and after this
+change, on a DOM stub missing `pickhint`. The change was verified by parsing the
+inline script and by grepping the served HTML from a running server instead.
+
+Session: 4f3de876
+
+- [ ] Fix or retire `test/monkey-grid.mjs` — it cannot currently gate anything
+- [ ] Decide whether the same indicator belongs on duel-board, which also
+      cycles several clips per card
