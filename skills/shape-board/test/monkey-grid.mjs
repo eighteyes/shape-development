@@ -34,12 +34,14 @@ function makeEl(){
 }
 let keyHandler, lastSubmit=null, promptReturn=null;
 const nodes = { title:makeEl(), frontier:makeEl(), doc:makeEl(), main:makeEl(),
-                thead:makeEl(), rows:makeEl(), count:makeEl(), arm:makeEl() };
+                thead:makeEl(), rows:makeEl(), count:makeEl(), arm:makeEl(),
+                pickhint:makeEl(), audiohint:makeEl() };
 const document = {
   getElementById:id => (id in nodes ? nodes[id] : null),
   createElement:()=>makeEl(),
   addEventListener:(ev,fn)=>{ if(ev==='keydown') keyHandler=fn; },
   querySelector:sel => sel==='tr.focus' ? (nodes.rows._children.find(c=>/(^|\s)focus(\s|$)/.test(c.className)) || null) : null,
+  querySelectorAll:()=>[],
   body:makeEl(),
 };
 const window = { prompt:()=>promptReturn };

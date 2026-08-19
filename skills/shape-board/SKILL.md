@@ -37,6 +37,25 @@ result to stdout. `WK_BOARD_TEMPLATE` selects the template:
 - `path-board.html` — **path-board**: N candidate paths/plans/options as side-by-side
   columns; strike losers (whole path or per-milestone), customize, escalate. Use when
   comparing ≥3 whole routes the human narrows by ELIMINATION, not selection.
+- `tag-board.html` — **quasimode tag board**: one row per item, an UNBOUNDED tag vocabulary
+  reached by key sequence rather than by column. Reach for it when the answer set is larger
+  than five, or still growing — grid-board's 1-5 is faster and should win whenever the
+  answers are few and fixed. The leader key (`head.leader`, default `t`) opens a quasimode;
+  letters then resolve to one tag by SHORTEST UNIQUE PREFIX, so adding a colliding tag
+  lengthens what must be typed and never breaks a key already in the human's hand. Tags
+  TOGGLE and do not advance, since an item may carry several. `N` mints a tag mid-pass —
+  name plus keys — which returns in `new_tags` for the caller to persist; a taxonomy meets
+  its gaps while it is being applied, not before. `x` unusable · `0` clear · `c` note ·
+  `e` escalate · `Escape` cancels a half-typed sequence · `⏎` arms then submits.
+  Payload: `{docText:"", head:{title, frontier, leader?, tags:[{seq,label}], meta?:[{key,label}]},
+  batch:[{label, audio?:[], meta?, tags?:[], note?}]}`. Returns `{dispositions:[{label, tags,
+  tag_labels, unusable, note, escalate}], by_tag, unanswered, unusable, escalated, new_tags}`.
+  Test: `node test/monkey-tag.mjs` drives the real keydown handler and asserts that a letter
+  typed inside the quasimode never fires its board key.
+  **Fold verdicts onto row states.** Three verdicts plus a growing vocabulary do not fit any
+  column budget. When one answer implies a verdict — a tag IS the keep — the remaining
+  verdicts ride `unusable[]` and `unanswered[]`, neither of which can be misread as a pick.
+  Splitting into two sequential boards instead replays every clip and cuts one listen in two.
 - `matrix-board.html` — **comparison matrix**: options (rows) × criteria (columns) grid,
   2D cell navigation. Strike an option (row), drop a criterion (column), flag a dealbreaker
   cell, note a cell, elevate an option. Use for compare-across decisions over a shared

@@ -1,0 +1,321 @@
+<!--
+  tag-board.html
+  Quasimode tag board — one row per item, an UNBOUNDED tag vocabulary reached by key sequence.
+  Responsibilities:
+    - render items as rows and tags as chips, so the vocabulary is not capped by
+      the five columns a shared answer set can show
+    - gesture: the leader key enters tag mode, then letters resolve to one tag by
+      unique prefix; the pending sequence is always visible while it is open
+    - let the human MINT a tag mid-pass and return it, since a taxonomy meets its
+      gaps while it is being applied, not before; the mint CHECKPOINTS at once, so
+      an invented word survives a tab closed without a submit
+    - head.flags gives one-key VERDICTS (keep, hotlist, ...): at most one per row,
+      each answers the row on its own, and the key that set it clears it
+    - x marks a row unusable — a defective item, kept out of the tags and flags
+    - hold the unanswered set explicitly — never let a silent row read as a choice
+    - POST { dispositions:[{label, tags, tag_labels, flag, flag_label, unusable,
+             note, escalate}], by_tag, by_flag, unanswered, unusable, escalated, new_tags }
+  For batches whose answer set is larger than five, or still growing. Use grid-board
+  when the answers are few and fixed — its 1-5 pick is faster than any sequence.
+  Payload injected at the sentinel below.
+-->
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>tag-board</title>
+<style>
+  :root { --bg:#14161a; --panel:#1c1f26; --edge:#2b303b; --ink:#e6e9ef; --dim:#8a92a3;
+    --focus:#e2b341; --pick:#6ee7a8; --custom:#8ab4ff; --esc:#f08fb0; --chip:#262b34; --warn:#f0b98f; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; background:var(--bg); color:var(--ink); height:100vh; display:flex; flex-direction:column; }
+  header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
+  header h1 { margin:0 0 4px; font-size:14px; } header .frontier { color:var(--dim); }
+  .main { flex:1; display:grid; grid-template-columns:1fr minmax(200px,260px); overflow:hidden; }
+  .wrap { overflow-y:auto; }
+  .legend { overflow-y:auto; padding:12px 14px; border-left:1px solid var(--edge); background:var(--panel); font-size:12px; }
+  .legend h2 { margin:0 0 8px; font-size:12px; color:var(--dim); font-weight:400; letter-spacing:.08em; text-transform:uppercase; }
+  .legend div { padding:2px 0; }
+  .legend .seq { color:var(--focus); font-weight:700; }
+  .legend .seq .rest { color:var(--dim); font-weight:400; }
+  .legend .minted { color:var(--custom); }
+  table { border-collapse:collapse; width:100%; }
+  th,td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--edge); vertical-align:top; }
+  th { color:var(--dim); font-weight:400; position:sticky; top:0; background:#0f1116; }
+  tr.focus td { background:#20242c; }
+  tr.focus td:first-child { box-shadow:inset 3px 0 0 var(--focus); }
+  tr.open td.lbl { color:var(--warn); }
+  tr.dead td { opacity:.45; }
+  .chip { display:inline-block; padding:0 6px; margin:0 4px 2px 0; border-radius:8px; background:var(--chip); color:var(--pick); }
+  .chip.flagchip { color:var(--focus); font-weight:700; }
+  .meta { color:var(--dim); }
+  .note { color:var(--custom); } .escmark { color:var(--esc); } .dead { color:var(--esc); }
+  .playmark { opacity:.35; } .playmark.on { opacity:1; color:var(--pick); font-weight:700; }
+  .clipdots { margin-left:4px; letter-spacing:2px; font-size:11px; }
+  .clipdots .d { opacity:.35; } .clipdots .d.on { opacity:1; color:var(--pick); font-weight:700; }
+  footer { padding:8px 18px; border-top:1px solid var(--edge); background:#0f1116; color:var(--dim); font-size:12px; }
+  kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:0 5px; color:var(--ink); }
+  #pending { color:var(--focus); font-weight:700; }
+</style>
+</head>
+<body>
+<header><h1 id="title"></h1><div class="frontier" id="frontier"></div></header>
+<div class="main" id="main">
+  <div class="wrap"><table><thead id="thead"></thead><tbody id="rows"></tbody></table></div>
+  <div class="legend" id="legend"></div>
+</div>
+<footer>
+  <div><kbd>space</kbd> play · <span id="leaderhint"></span> · <span id="flaghint"></span><kbd>N</kbd> new tag · <kbd>x</kbd> unusable · <kbd>0</kbd> clear · <kbd>↑↓</kbd> move · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div><span id="pending"></span> <span id="arm"></span> <span id="count"></span></div>
+</footer>
+<script>
+const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
+const head = PAYLOAD.head || {};
+const LEADER = head.leader || 't';
+const metaCols = head.meta || [];
+const items = PAYLOAD.batch || [];
+// Tags are data and may be any number. Each carries a `seq`, the letters typed
+// after the leader; the board resolves the shortest UNIQUE prefix of it, so a
+// vocabulary can grow without re-teaching the keys already in the human's hand.
+const tags = (head.tags || []).map(t => ({ seq:String(t.seq||'').toLowerCase(), label:t.label, minted:false }));
+const newTags = [];
+// Row flags are verdicts, not vocabulary: one key each, at most one held at a
+// time, and each one answers the row on its own. A tag describes the item; a
+// flag decides what happens to it, so the two must not share a channel.
+const flags = (head.flags || []).map(f => ({ key:String(f.key||'').toLowerCase(), label:f.label }));
+const flagByKey = k => flags.find(f => f.key === k);
+
+const byLabel = l => tags.find(t => t.label === l);
+const state = items.map(it => ({
+  tags: (it.tags || []).filter(byLabel),
+  flag: flagByKey(it.flag) ? it.flag : null,
+  unusable: !!it.unusable,
+  note: it.note || null,
+  escalate: false,
+}));
+const answeredAt = i => state[i].tags.length > 0 || state[i].flag || state[i].unusable;
+let focus = 0, armed = false, tagging = false, pending = '';
+
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+document.getElementById('title').textContent = head.title || 'tag — one row per item';
+document.getElementById('frontier').textContent = head.frontier || '';
+document.getElementById('leaderhint').innerHTML =
+  '<kbd>' + esc(LEADER) + '</kbd> then letters to tag';
+document.getElementById('flaghint').innerHTML =
+  flags.map(f => '<kbd>' + esc(f.key) + '</kbd> ' + esc(f.label)).join(' · ') + (flags.length?' · ':'');
+
+// The shortest prefix of this tag's seq that no other tag shares. What the human
+// must actually type, and what the legend must therefore show as the hot part.
+function shortestUnique(t){
+  for (let n = 1; n <= t.seq.length; n++){
+    const p = t.seq.slice(0, n);
+    if (tags.filter(o => o.seq.startsWith(p)).length === 1) return p;
+  }
+  return t.seq;
+}
+
+function renderLegend(){
+  const el = document.getElementById('legend');
+  const flagPart = flags.length
+    ? '<h2>verdicts</h2>' + flags.map(f =>
+        '<div><span class="seq">' + esc(f.key) + '</span> · ' + esc(f.label) + '</div>').join('')
+      + '<div style="height:10px"></div>'
+    : '';
+  el.innerHTML = flagPart + '<h2>tags · ' + esc(LEADER) + ' then</h2>' + tags.map(t => {
+    const hot = shortestUnique(t);
+    return '<div class="' + (t.minted?'minted':'') + '"><span class="seq">' + esc(hot)
+      + '<span class="rest">' + esc(t.seq.slice(hot.length)) + '</span></span> · ' + esc(t.label) + '</div>';
+  }).join('');
+}
+
+function render(){
+  document.getElementById('thead').innerHTML = '<tr><th>item</th>'
+    + metaCols.map(m => '<th>' + esc(m.label) + '</th>').join('')
+    + '<th>tags</th><th></th></tr>';
+
+  const body = document.getElementById('rows'); body.innerHTML = '';
+  items.forEach((it, i) => {
+    const s = state[i];
+    const tr = document.createElement('tr');
+    tr.className = (i===focus?'focus ':'') + (answeredAt(i)?'':'open') + (s.unusable?' dead':'');
+    const auds = it.audio || [];
+    tr.innerHTML = '<td class="lbl">' + esc(it.label)
+        + (auds.length ? ' <span class="playmark" data-row="'+i+'">♪</span>' : '')
+        + (auds.length > 1
+             ? ' <span class="clipdots" data-row="'+i+'">'
+               + auds.map((_,j) => '<span class="d" data-row="'+i+'" data-j="'+j+'">'+(j+1)+'</span>').join('')
+               + '</span>'
+             : '')
+        + auds.map((src,j) => '<audio data-row="'+i+'" data-j="'+j+'" preload="none" src="'+esc(src)+'"></audio>').join('')
+      + '</td>'
+      + metaCols.map(m => '<td class="meta">' + esc((it.meta||{})[m.key]) + '</td>').join('')
+      + '<td>' + (s.flag ? '<span class="chip flagchip">' + esc(flagByKey(s.flag).label) + '</span>' : '')
+              + s.tags.map(l => '<span class="chip">' + esc(l) + '</span>').join('') + '</td>'
+      + '<td>' + (s.unusable?'<span class="dead">✗ unusable</span> ':'')
+              + (s.note?'<span class="note">✎ '+esc(s.note)+'</span> ':'')
+              + (s.escalate?'<span class="escmark">▸</span>':'') + '</td>';
+    body.appendChild(tr);
+  });
+
+  const answered = state.filter((_,i)=>answeredAt(i)).length;
+  const open = items.length - answered;
+  const dead = state.filter(s=>s.unusable).length;
+  document.getElementById('count').innerHTML = '<b>'+answered+'</b> answered · '+open+' open'
+    + (dead?' · '+dead+' unusable':'');
+  document.getElementById('arm').textContent = armed ? '⏎ again to submit — '+open+' still open' : '';
+  document.getElementById('pending').textContent = tagging ? (LEADER + pending + '…') : '';
+  renderLegend();
+  const f = document.querySelector('tr.focus'); if (f) f.scrollIntoView({block:'nearest'});
+}
+
+let playing = null;
+const clipTurn = {};
+function stopAudio(){
+  if (playing){ playing.pause(); playing.currentTime = 0; playing = null; }
+  document.querySelectorAll('.playmark').forEach(m => m.classList.remove('on'));
+  document.querySelectorAll('.clipdots .d').forEach(d => d.classList.remove('on'));
+}
+function playRow(i){
+  const els = Array.from(document.querySelectorAll('audio[data-row="'+i+'"]'));
+  if (!els.length) return false;
+  stopAudio();
+  const t = (clipTurn[i] || 0) % els.length;
+  clipTurn[i] = t + 1;
+  playing = els[t];
+  const mark = document.querySelector('.playmark[data-row="'+i+'"]');
+  if (mark) mark.classList.add('on');
+  const dot = document.querySelector('.clipdots .d[data-row="'+i+'"][data-j="'+t+'"]');
+  if (dot) dot.classList.add('on');
+  playing.currentTime = 0;
+  playing.play().catch(()=>{});
+  playing.onended = () => { if (mark) mark.classList.remove('on'); if (dot) dot.classList.remove('on'); };
+  return true;
+}
+
+// Tagging toggles and does NOT advance: an item may carry several tags, and a
+// cursor that moved on the first one would put the second on the wrong row.
+function toggle(label){
+  const s = state[focus];
+  const at = s.tags.indexOf(label);
+  if (at >= 0) s.tags.splice(at, 1);
+  else { s.tags.push(label); s.unusable = false; }
+  armed = false;
+}
+
+// Resolve the pending sequence. Three outcomes, and only one of them closes the
+// quasimode: exactly one tag matched. Several still matching means the human is
+// mid-word, and none matching is a typo that must not silently do nothing.
+function feed(ch){
+  const next = pending + ch;
+  const hits = tags.filter(t => t.seq.startsWith(next));
+  if (hits.length === 1){ toggle(hits[0].label); tagging = false; pending = ''; return; }
+  if (hits.length === 0){ tagging = false; pending = ''; return; }
+  pending = next;
+}
+
+// Two seqs where one is a PREFIX of the other are the real collision: neither
+// resolves at its own length, and both cost the human the extra letters that
+// separate them. Reject that, not merely an exact duplicate.
+function collides(seq){
+  return tags.some(t => t.seq.startsWith(seq) || seq.startsWith(t.seq));
+}
+
+// The shortest run of letters from the label that collides with nothing. Falls
+// through to the whole label, which the human can still overwrite at the prompt.
+function freeSeq(label){
+  const letters = label.toLowerCase().replace(/[^a-z]/g, '');
+  for (let n = 1; n <= letters.length; n++){
+    if (!collides(letters.slice(0, n))) return letters.slice(0, n);
+  }
+  return letters;
+}
+
+function mint(){
+  const label = window.prompt('New tag name:');
+  if (!label) return;
+  const clean = String(label).trim();
+  if (!clean || byLabel(clean)) return;
+  const suggested = freeSeq(clean);
+  const seq = window.prompt('Keys for "' + clean + '" after ' + LEADER + ':', suggested);
+  if (!seq) return;
+  const s = String(seq).trim().toLowerCase().replace(/[^a-z]/g, '');
+  if (!s) return;
+  if (collides(s)){
+    window.prompt('"' + s + '" collides with an existing key. Nothing added; try ' + LEADER + freeSeq(clean) + '.', s);
+    return;
+  }
+  const t = { seq:s, label:clean, minted:true };
+  tags.push(t); newTags.push({ seq:s, label:clean });
+  toggle(clean);
+  checkpoint();
+}
+
+document.addEventListener('keydown', (e) => {
+  const k = e.key;
+  if (k==='Escape'){ tagging=false; pending=''; armed=false; render(); return; }
+  // While the quasimode is open every letter belongs to the sequence, so no
+  // board key can fire from inside a half-typed tag.
+  if (tagging){ if (/^[a-z]$/.test(k)){ feed(k); render(); e.preventDefault(); } return; }
+  if (k===' '){ if (playRow(focus)) e.preventDefault(); return; }
+  if (k==='ArrowDown'){ stopAudio(); focus=Math.min(items.length-1,focus+1); armed=false; render(); e.preventDefault(); return; }
+  if (k==='ArrowUp'){ stopAudio(); focus=Math.max(0,focus-1); armed=false; render(); e.preventDefault(); return; }
+  if (k==='Enter'){
+    const open = state.filter((_,i)=>!answeredAt(i)).length;
+    if (open && !armed){ armed=true; render(); e.preventDefault(); return; }
+    submit(); e.preventDefault(); return;
+  }
+  if (k===LEADER){ tagging=true; pending=''; armed=false; render(); e.preventDefault(); return; }
+  if (k==='N'){ mint(); render(); return; }
+  // A flag key sets that verdict and advances, the way a decided row should.
+  // Pressing the held flag again clears it, so the key is its own undo.
+  if (flagByKey(k)){
+    const s2 = state[focus];
+    s2.flag = (s2.flag === k) ? null : k;
+    if (s2.flag){ s2.unusable = false; focus = Math.min(items.length-1, focus+1); }
+    armed=false; render(); return;
+  }
+  if (k==='0'){ const s2=state[focus]; s2.tags=[]; s2.flag=null; s2.unusable=false; armed=false; render(); return; }
+  if (k==='x'){ const s=state[focus]; s.unusable=!s.unusable; if(s.unusable){ s.tags=[]; s.flag=null; }
+                focus=Math.min(items.length-1,focus+1); armed=false; render(); return; }
+  if (k==='e'){ state[focus].escalate=!state[focus].escalate; armed=false; render(); return; }
+  if (k==='c'){ const t=window.prompt('Note on '+items[focus].label+':', state[focus].note||''); if(t!=null){ state[focus].note=t.trim()||null; } armed=false; render(); return; }
+  armed=false; render();
+});
+
+// A verdict can be re-earned by listening again; an invented word cannot. The
+// board checkpoints the moment a tag is minted, so a tab closed without a
+// submit still leaves the vocabulary behind.
+function payloadOut(){
+  const dispositions = items.map((it,i)=>{
+    const s = state[i];
+    return { label:it.label, tags:s.tags.slice(), tag_labels:s.tags.slice(),
+             flag:s.flag, flag_label:s.flag?flagByKey(s.flag).label:null,
+             unusable:s.unusable, note:s.note||null, escalate:s.escalate };
+  });
+  const by_tag = {};
+  tags.forEach(t => { by_tag[t.label] = items.filter((_,i)=>state[i].tags.includes(t.label)).map(it=>it.label); });
+  const by_flag = {};
+  flags.forEach(f => { by_flag[f.label] = items.filter((_,i)=>state[i].flag===f.key).map(it=>it.label); });
+  return {
+    dispositions, by_tag, by_flag,
+    unanswered: items.filter((_,i)=>!answeredAt(i)).map(it=>it.label),
+    unusable: items.filter((_,i)=>state[i].unusable).map(it=>it.label),
+    escalated: items.filter((_,i)=>state[i].escalate).map(it=>it.label),
+    new_tags: newTags,
+  };
+}
+
+function checkpoint(){
+  fetch('/checkpoint',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payloadOut())}).catch(()=>{});
+}
+
+function submit(){
+  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(payloadOut())})
+    .then(()=>{document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';});
+}
+render();
+</script>
+</body>
+</html>
