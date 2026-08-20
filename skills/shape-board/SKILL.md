@@ -37,6 +37,12 @@ result to stdout. `WK_BOARD_TEMPLATE` selects the template:
 - `path-board.html` — **path-board**: N candidate paths/plans/options as side-by-side
   columns; strike losers (whole path or per-milestone), customize, escalate. Use when
   comparing ≥3 whole routes the human narrows by ELIMINATION, not selection.
+**Reading a board's result.** The final submit is echoed to **stdout**; `WK_BOARD_OUT`
+receives only mid-sitting `/checkpoint` POSTs. A launcher that sets `WK_BOARD_OUT` and does
+not capture stdout leaves a completed sitting nowhere on disk. Capture through a temp file
+and move on success — redirecting straight onto the result path truncates the previous
+run's result at launch, before this run has anything to write.
+
 - `tag-board.html` — **quasimode tag board**: one row per item, an UNBOUNDED tag vocabulary
   reached by key sequence rather than by column. Reach for it when the answer set is larger
   than five, or still growing — grid-board's 1-5 is faster and should win whenever the
