@@ -37,11 +37,14 @@ result to stdout. `WK_BOARD_TEMPLATE` selects the template:
 - `path-board.html` — **path-board**: N candidate paths/plans/options as side-by-side
   columns; strike losers (whole path or per-milestone), customize, escalate. Use when
   comparing ≥3 whole routes the human narrows by ELIMINATION, not selection.
-**Reading a board's result.** The final submit is echoed to **stdout**; `WK_BOARD_OUT`
-receives only mid-sitting `/checkpoint` POSTs. A launcher that sets `WK_BOARD_OUT` and does
-not capture stdout leaves a completed sitting nowhere on disk. Capture through a temp file
-and move on success — redirecting straight onto the result path truncates the previous
-run's result at launch, before this run has anything to write.
+**Reading a board's result.** The final submit is written to `WK_BOARD_OUT` **and** echoed
+to stdout, so setting that variable is enough on its own. Both paths carry the same JSON.
+Capturing stdout still works and remains the safe habit for any one-off `node serve.mjs`
+you type inline — capture through a temp file and move on success, since redirecting
+straight onto the result path truncates the previous run's result at launch, before this
+run has anything to write. Writing the submit to `WK_BOARD_OUT` landed after two sittings
+were nearly lost to stdout-only delivery; an older copy of `serve.mjs` still echoes it to
+stdout alone.
 
 - `tag-board.html` — **quasimode tag board**: one row per item, an UNBOUNDED tag vocabulary
   reached by key sequence rather than by column. Reach for it when the answer set is larger

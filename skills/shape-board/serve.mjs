@@ -6,6 +6,8 @@
 //   - open the browser (macOS `open`; caller can visit the URL otherwise)
 //   - accept POST /submit { dispositions, invalidated, escalated }, print it to stdout as JSON, exit 0
 //   - accept POST /checkpoint {…same shape…}, write it to WK_BOARD_OUT atomically, keep serving
+//   - write the final /submit to WK_BOARD_OUT too, so setting that variable is
+//     enough on its own; stdout still carries the same JSON for callers piping it
 //   - all diagnostics go to stderr so stdout is a clean JSON round-trip for the calling agent
 
 import http from 'node:http';
@@ -150,6 +152,22 @@ function main() {
         process.stdout.write(body.endsWith('\n') ? body : body + '\n');
 
         if (!PERSIST) {
+          // ALSO write WK_BOARD_OUT when the caller set it. Stdout alone made
+          // the file the caller named hold checkpoints but never the finished
+          // sitting, so a caller who set WK_BOARD_OUT and did not additionally
+          // redirect stdout lost the whole board — twice, before this landed.
+          // Own suffix, never `.partial`: callers conventionally redirect
+          // stdout to `<out>.partial` and mv it, and renaming that path out
+          // from under their open fd leaves their mv with no source.
+          if (OUT_FILE) {
+            try {
+              JSON.parse(body);
+              writeFileSync(OUT_FILE + '.submit.tmp', body);
+              renameSync(OUT_FILE + '.submit.tmp', OUT_FILE);
+            } catch (e) {
+              console.error(`shape-board: could not write ${OUT_FILE} — ${e.message}`);
+            }
+          }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end('{"ok":true}');
           server.close(() => process.exit(0));
