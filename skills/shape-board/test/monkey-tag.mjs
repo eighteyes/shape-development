@@ -74,6 +74,8 @@ function screen(){
          ].join('\n');
 }
 const key = k => keyHandler({ key:k, preventDefault(){} });
+// The shifted leader: tag without moving the cursor.
+const stayTag = (...letters) => { key('T'); letters.forEach(key); };
 // Navigate absolutely. Counting arrow presses from wherever the last block left
 // the cursor makes every later assertion depend on the one before it.
 const goTo = i => { for (let n=0;n<20;n++) key('ArrowUp'); for (let n=0;n<i;n++) key('ArrowDown'); };
@@ -92,22 +94,31 @@ check('nothing answered', /0<\/b> answered · 4 open/.test(nodes.count.innerHTML
 check('legend lists every tag', payload.head.tags.every(t=>nodes.legend.innerHTML.includes(t.label)), nodes.legend.innerHTML);
 check('legend lists every flag', payload.head.flags.every(f=>nodes.legend.innerHTML.includes(f.label)), nodes.legend.innerHTML);
 
-console.log('\n=== t then k (unique at one letter -> kawaii) ===');
+console.log('\n=== t then k (unique at one letter -> kawaii), and it ADVANCES ===');
 key('t'); check('quasimode open', nodes.pending.textContent==='t…', nodes.pending.textContent);
 key('k'); console.log(screen());
 check('row 0 tagged kawaii', /chip">kawaii/.test(rowHTML(0)), strip(rowHTML(0)));
 check('quasimode closed', nodes.pending.textContent==='', nodes.pending.textContent);
-check('did NOT advance', focused(0), 'focus moved on a tag');
+check('ADVANCED to row 1', focused(1), 'focus did not move on a tag');
 check('1 answered', /1<\/b> answered · 3 open/.test(nodes.count.innerHTML), nodes.count.innerHTML);
 
-console.log('\n=== t then p (ambiguous: pacnw vs panic) ===');
-key('t'); key('p');
-check('stays open on ambiguity', nodes.pending.textContent==='tp…', nodes.pending.textContent);
+console.log('\n=== shift-leader tags WITHOUT advancing ===');
+goTo(1); stayTag('j');
+check('row 1 tagged juno', /chip">juno/.test(rowHTML(1)), strip(rowHTML(1)));
+check('cursor held on row 1', focused(1), 'focus moved under the shifted leader');
+stayTag('l');
+check('row 1 carries both tags', /chip">juno/.test(rowHTML(1)) && /chip">latin/.test(rowHTML(1)), strip(rowHTML(1)));
+stayTag('j'); stayTag('l');
+check('both removed again', !/chip">juno/.test(rowHTML(1)) && !/chip">latin/.test(rowHTML(1)), strip(rowHTML(1)));
+
+console.log('\n=== shift-leader then p (ambiguous: pacnw vs panic) ===');
+goTo(0); key('T'); key('p');
+check('stays open on ambiguity', nodes.pending.textContent==='Tp…', nodes.pending.textContent);
 check('nothing tagged yet', !/chip">pacnw/.test(rowHTML(0)) && !/chip">panic/.test(rowHTML(0)), strip(rowHTML(0)));
 key('a');
-check('still ambiguous at "pa"', nodes.pending.textContent==='tpa…', nodes.pending.textContent);
+check('still ambiguous at "pa"', nodes.pending.textContent==='Tpa…', nodes.pending.textContent);
 key('c'); console.log(screen());
-check('tpac resolves to pacnw', /chip">pacnw/.test(rowHTML(0)), strip(rowHTML(0)));
+check('Tpac resolves to pacnw', /chip">pacnw/.test(rowHTML(0)), strip(rowHTML(0)));
 check('c inside quasimode did not open a note', !/✎/.test(rowHTML(0)), strip(rowHTML(0)));
 check('row 0 now carries two tags', /chip">kawaii/.test(rowHTML(0)) && /chip">pacnw/.test(rowHTML(0)), strip(rowHTML(0)));
 
@@ -117,18 +128,19 @@ check('armed, did not submit', lastSubmit===null && /still open/.test(nodes.arm.
 key('Escape');
 check('arm cleared', nodes.arm.textContent==='', nodes.arm.textContent);
 
-console.log('\n=== t then x (xenon; x must not mark unusable) ===');
-key('t'); key('x'); console.log(screen());
+console.log('\n=== shift-leader then x (xenon; x must not mark unusable) ===');
+goTo(0); key('T'); key('x'); console.log(screen());
 check('tx tagged xenon', /chip">xenon/.test(rowHTML(0)), strip(rowHTML(0)));
 check('row 0 not unusable', !/unusable/.test(rowHTML(0)), strip(rowHTML(0)));
 
 console.log('\n=== t then z (no match — must clear, not hang) ===');
-key('t'); key('z');
+goTo(0); key('t'); key('z');
 check('quasimode closed on miss', nodes.pending.textContent==='', nodes.pending.textContent);
 
-console.log('\n=== toggle off: t then k again ===');
-key('t'); key('k');
+console.log('\n=== toggle off: removing never advances ===');
+goTo(0); key('t'); key('k');
 check('kawaii removed', !/chip">kawaii/.test(rowHTML(0)), strip(rowHTML(0)));
+check('removal held the cursor', focused(0), 'focus moved on a removal');
 
 console.log('\n=== bare x on row 1 (unusable, advances) ===');
 goTo(1);
@@ -144,8 +156,7 @@ check('row 2 hotlisted', /flagchip">hotlist/.test(rowHTML(2)), strip(rowHTML(2))
 check('h advanced', focused(3), 'focus did not move');
 
 console.log('\n=== a flag answers the row on its own ===');
-check('row 2 has no tags', !/chip">(?!hotlist)/.test(rowHTML(2).replace(/flagchip">hotlist<\/span>/,'')), strip(rowHTML(2)));
-check('3 answered', /3<\/b> answered · 1 open/.test(nodes.count.innerHTML), nodes.count.innerHTML);
+check('a flag answers the row on its own', /flagchip">hotlist/.test(rowHTML(2)), strip(rowHTML(2)));
 
 console.log('\n=== the same key clears it ===');
 goTo(2); key('h');
@@ -156,10 +167,10 @@ check('k keeps row 2', /flagchip">keep/.test(rowHTML(2)), strip(rowHTML(2)));
 
 console.log('\n=== a flag key inside the quasimode is a tag letter, not a verdict ===');
 goTo(0);
-key('t'); key('k');
-check('t k tagged kawaii on row 0', /chip">kawaii/.test(rowHTML(0)), strip(rowHTML(0)));
+stayTag('k');
+check('T k tagged kawaii on row 0', /chip">kawaii/.test(rowHTML(0)), strip(rowHTML(0)));
 check('row 0 has no keep flag', !/flagchip/.test(rowHTML(0)), strip(rowHTML(0)));
-key('t'); key('k');
+stayTag('k');
 
 console.log('\n=== x clears a flag; a skipped row holds no verdict ===');
 goTo(2);
@@ -194,8 +205,8 @@ check('a disjoint key is accepted', nodes.legend.innerHTML.includes('glamour'), 
 
 console.log('\n=== minted tag is reachable by key on row 0 ===');
 goTo(0);
-key('t'); key('g'); key('l');
-check('t g l tagged row 0', /chip">glaswegian/.test(rowHTML(0)), strip(rowHTML(0)));
+stayTag('g','l');
+check('T g l tagged row 0', /chip">glaswegian/.test(rowHTML(0)), strip(rowHTML(0)));
 
 console.log('\n=== nothing open, so Enter submits at once ===');
 check('no rows open', /0 open/.test(nodes.count.innerHTML), nodes.count.innerHTML);

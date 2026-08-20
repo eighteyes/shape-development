@@ -6,6 +6,8 @@
       the five columns a shared answer set can show
     - gesture: the leader key enters tag mode, then letters resolve to one tag by
       unique prefix; the pending sequence is always visible while it is open
+    - a tag ADVANCES by default (head.advanceOnTag:false disables); the SHIFTED
+      leader tags without advancing, and removing a tag never advances
     - let the human MINT a tag mid-pass and return it, since a taxonomy meets its
       gaps while it is being applied, not before; the mint CHECKPOINTS at once, so
       an invented word survives a tab closed without a submit
@@ -72,6 +74,11 @@
 const PAYLOAD = /*__SHAPE_BOARD_PAYLOAD__*/ null;
 const head = PAYLOAD.head || {};
 const LEADER = head.leader || 't';
+// Advance on tag when most rows take exactly one. The shifted leader tags
+// WITHOUT advancing, so a row needing two tags costs one extra keystroke
+// instead of forcing every single-tag row to be left behind by the cursor.
+const ADVANCE = head.advanceOnTag !== false;
+const LEADER_STAY = LEADER.toUpperCase();
 const metaCols = head.meta || [];
 const items = PAYLOAD.batch || [];
 // Tags are data and may be any number. Each carries a `seq`, the letters typed
@@ -94,13 +101,16 @@ const state = items.map(it => ({
   escalate: false,
 }));
 const answeredAt = i => state[i].tags.length > 0 || state[i].flag || state[i].unusable;
-let focus = 0, armed = false, tagging = false, pending = '';
+let focus = 0, armed = false, tagging = false, pending = '', stay = false;
 
 function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 document.getElementById('title').textContent = head.title || 'tag — one row per item';
 document.getElementById('frontier').textContent = head.frontier || '';
 document.getElementById('leaderhint').innerHTML =
-  '<kbd>' + esc(LEADER) + '</kbd> then letters to tag';
+  '<kbd>' + esc(LEADER) + '</kbd> tag' + (ADVANCE ? ' + advance' : '')
+  + (LEADER_STAY !== LEADER
+      ? ' · <kbd>' + esc(LEADER_STAY) + '</kbd> tag, stay'
+      : '');
 document.getElementById('flaghint').innerHTML =
   flags.map(f => '<kbd>' + esc(f.key) + '</kbd> ' + esc(f.label)).join(' · ') + (flags.length?' · ':'');
 
@@ -163,7 +173,8 @@ function render(){
   document.getElementById('count').innerHTML = '<b>'+answered+'</b> answered · '+open+' open'
     + (dead?' · '+dead+' unusable':'');
   document.getElementById('arm').textContent = armed ? '⏎ again to submit — '+open+' still open' : '';
-  document.getElementById('pending').textContent = tagging ? (LEADER + pending + '…') : '';
+  document.getElementById('pending').textContent =
+    tagging ? ((stay ? LEADER_STAY : LEADER) + pending + '…') : '';
   renderLegend();
   const f = document.querySelector('tr.focus'); if (f) f.scrollIntoView({block:'nearest'});
 }
@@ -192,13 +203,16 @@ function playRow(i){
   return true;
 }
 
-// Tagging toggles and does NOT advance: an item may carry several tags, and a
-// cursor that moved on the first one would put the second on the wrong row.
-function toggle(label){
+// Tagging toggles. Whether it also advances is the caller's choice: a removal
+// never advances, since moving away from a row the human just cleared hides
+// the result of what they did.
+function toggle(label, advance){
   const s = state[focus];
   const at = s.tags.indexOf(label);
-  if (at >= 0) s.tags.splice(at, 1);
-  else { s.tags.push(label); s.unusable = false; }
+  if (at >= 0){ s.tags.splice(at, 1); armed = false; return; }
+  s.tags.push(label);
+  s.unusable = false;
+  if (advance) focus = Math.min(items.length - 1, focus + 1);
   armed = false;
 }
 
@@ -208,8 +222,11 @@ function toggle(label){
 function feed(ch){
   const next = pending + ch;
   const hits = tags.filter(t => t.seq.startsWith(next));
-  if (hits.length === 1){ toggle(hits[0].label); tagging = false; pending = ''; return; }
-  if (hits.length === 0){ tagging = false; pending = ''; return; }
+  if (hits.length === 1){
+    toggle(hits[0].label, ADVANCE && !stay);
+    tagging = false; pending = ''; stay = false; return;
+  }
+  if (hits.length === 0){ tagging = false; pending = ''; stay = false; return; }
   pending = next;
 }
 
@@ -246,13 +263,13 @@ function mint(){
   }
   const t = { seq:s, label:clean, minted:true };
   tags.push(t); newTags.push({ seq:s, label:clean });
-  toggle(clean);
+  toggle(clean, false);
   checkpoint();
 }
 
 document.addEventListener('keydown', (e) => {
   const k = e.key;
-  if (k==='Escape'){ tagging=false; pending=''; armed=false; render(); return; }
+  if (k==='Escape'){ tagging=false; pending=''; stay=false; armed=false; render(); return; }
   // While the quasimode is open every letter belongs to the sequence, so no
   // board key can fire from inside a half-typed tag.
   if (tagging){ if (/^[a-z]$/.test(k)){ feed(k); render(); e.preventDefault(); } return; }
@@ -264,7 +281,11 @@ document.addEventListener('keydown', (e) => {
     if (open && !armed){ armed=true; render(); e.preventDefault(); return; }
     submit(); e.preventDefault(); return;
   }
-  if (k===LEADER){ tagging=true; pending=''; armed=false; render(); e.preventDefault(); return; }
+  if (k===LEADER){ tagging=true; stay=false; pending=''; armed=false; render(); e.preventDefault(); return; }
+  // The shifted leader opens the same quasimode but holds the cursor, for the
+  // rows that carry more than one tag.
+  if (k===LEADER_STAY && LEADER_STAY !== LEADER){
+    tagging=true; stay=true; pending=''; armed=false; render(); e.preventDefault(); return; }
   if (k==='N'){ mint(); render(); return; }
   // A flag key sets that verdict and advances, the way a decided row should.
   // Pressing the held flag again clears it, so the key is its own undo.
