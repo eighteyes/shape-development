@@ -1,5 +1,34 @@
 # Human Review
 
+## boost: gate-board documented — 2026-08-21
+
+**Pattern.** When a generator is stochastic, put the SETTING on the board row and
+its repeated takes in that row's columns.
+
+**Mechanism.** Take-variance becomes visible in the same gesture that judges the
+setting. One take per row measures noise: three takes of one blend spanned the
+whole judgement range, while two genuinely different settings differed by a
+sixth of that. A row that shows all three lets the eye separate the setting from
+the sampling.
+
+**What was built.** `gate-board.html` already existed and was in use by
+`voicelab.py gate`, but had no entry in this skill's template list, so it was
+invisible to any agent reading SKILL.md. Added the entry: gesture, keys, payload
+and return contract, the stochastic-row finding, and two worked examples.
+
+**Filed.** Playbook rule in `meta/hitl`, tagged `[boost] [hitl] [board]
+[gate-board] [variance] [stochastic] [judgement]`.
+
+**Session.** 4f3de876
+
+**Check.**
+
+- [ ] Confirm the documented keys match `gate-board.html` — I read the template's
+      payload text and `voicelab.py cmd_gate`, but did not drive the keydown
+      handler.
+- [ ] Decide whether `gate-board` deserves a monkey test like its siblings.
+
+
 ## intent-shape — interrogation batches capped at 10, concern-grouped (2026-07-10)
 
 Session: b145455b-dc11-4d0a-814d-352af79f08ce (kitty foyer, ~/ai)

@@ -46,6 +46,20 @@ run has anything to write. Writing the submit to `WK_BOARD_OUT` landed after two
 were nearly lost to stdout-only delivery; an older copy of `serve.mjs` still echoes it to
 stdout alone.
 
+- `gate-board.html` — **N-per-row accept-and-crown**: one row per SUBJECT carrying up to five
+  playable samples of it; `1-5` play and TOGGLE each sample, `⇧1-5` crown the best of the row,
+  `x` rejects the whole row, `a` passes all. Reach for it when each subject is represented by
+  SEVERAL samples and the question is both *which samples are usable* and *which one represents
+  the subject*. The layout is the finding: put the SETTING on the row and its repeated takes in
+  the columns whenever the generator is stochastic, so take-variance is visible in the same
+  gesture that judges the setting — three takes of one blend spanned the whole judgement range
+  while two different settings differed by a sixth of that, so one-take-per-row would have
+  measured noise. An `x` is a verdict, not an absence: a rejected row is distinguishable from a
+  row the human never reached. Payload: `{docText:"", head:{title, frontier, meta?:[{key,label}]},
+  batch:[{label, audio:[url...], meta?}]}`. Returns `{dispositions:[{label, passed_index:[i],
+  crown_index, unusable}]}`. Media serving as duel-board (`WK_BOARD_STATIC`).
+  **Worked examples:** `voicelab.py gate` (clone renders per performer) and the roster blend board
+  in `~/projects/ai-jank/gwa_rip_voices/.ai/gwa/` (9 tag blends x 3 takes).
 - `tag-board.html` — **quasimode tag board**: one row per item, an UNBOUNDED tag vocabulary
   reached by key sequence rather than by column. Reach for it when the answer set is larger
   than five, or still growing — grid-board's 1-5 is faster and should win whenever the
