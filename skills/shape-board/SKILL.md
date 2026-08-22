@@ -29,8 +29,11 @@ result to stdout. `WK_BOARD_TEMPLATE` selects the template:
   submitting while any row is open — so silence cannot be read as a pick. `head.meta` adds
   display-only columns (who, class, cost) beside the label. `0` clears without advancing.
   Payload: `{docText:"", head:{title,frontier,columns:[{key,label}],meta?:[{key,label}]},
-  batch:[{label, meta?:{key:val}, note?, choice?}]}` (`choice` re-enters a prior answer, so a
-  relaunch resumes). Returns `{dispositions:[{label,choice,choice_label,choice_index,note,escalate}],
+  batch:[{label, audio?:[url...], meta?:{key:val}, note?, choice?}]}` (`choice` re-enters a prior
+  answer, so a relaunch resumes). **Rows carry audio**: `space` plays the row, media served as
+  duel-board (`WK_BOARD_STATIC`). Reach for THIS over tag-board whenever a media batch takes one
+  answer from five or fewer — tag-board's leader-key quasimode is friction at that width, and its
+  toggles do not advance. This line was missing once and cost a re-served board mid-sitting. Returns `{dispositions:[{label,choice,choice_label,choice_index,note,escalate}],
   by_choice, unanswered, escalated}`. Test: `node test/monkey-grid.mjs` drives the real keydown
   handler and asserts both guarantees (pick-and-advance, unanswered-is-not-a-pick).
   **Worked example:** `herdr-closeout` boards its close candidates this way.
@@ -552,6 +555,8 @@ carries this protocol:
   The bug is silent — the file is simply empty afterwards, which reads as "the human
   submitted nothing" rather than as data loss, and it is a strong candidate for the
   earlier unexplained "0 votes" report. Both reference launchers are now fixed.
+
+- **A stale result file from a PREVIOUS run was parsed as this run's submit.** The launcher pre-cleared it with `rm -f`, but `rm` is aliased to `trash`, which rejects `-f` and no-ops — printing `# Un-recognized argument -f` that reads as harmless noise. `WK_BOARD_OUT` and the redirect target then still held yesterday's dispositions, complete and well-formed, so `test -s` said SUBMITTED and the JSON parsed cleanly. The labels were the tell, and only because they were checked. **Never gate on the result file existing — gate on it being NEWER than the board's launch**, or move the old one aside by path before serving. `/bin/rm -f` bypasses the alias. (78554b10)
 
 - **Blank cards / "docText must be a string"** — payload malformed; the server
   prints the reason to stderr and exits 1 before serving.
