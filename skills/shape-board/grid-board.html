@@ -4,8 +4,17 @@
   Responsibilities:
     - render items as rows and the SHARED answer set as columns (a small multiple per row)
     - gesture: 1-5 pick that column for the focused row AND advance; 0 clears, ↑↓ move only
+    - hold shift and tap 1-5 to add several columns to one row; releasing shift
+      advances once, so a plain tap stays one key per row and a held run is one
+      gesture per row rather than one per answer
     - head.multi:true switches 1-5 to TOGGLE (several columns per row, no auto-advance)
-    - x marks a row unusable — a defective item, kept out of the answer columns
+    - head.autoplay:true plays the row the cursor lands on, so an audio board is
+      rated in one rhythm instead of space-then-rate per clip
+    - x or Delete marks a row unusable — a defective item, kept out of the answer columns
+    - head.flags:[{key,label,field,disposes,excludes}] adds one-key marks riding out
+      on their own field; disposes:true answers the row and advances; excludes:false
+      keeps it a category rather than a rejection, so a flagged row can still carry
+      a column pick
     - hold the unanswered set explicitly — never let a silent row read as a choice
     - POST { dispositions:[{label, choice, choice_label, choice_index, choices,
              choice_labels, unusable, note, escalate}], by_choice, unanswered,
@@ -26,7 +35,10 @@
   header { padding:12px 18px; border-bottom:1px solid var(--edge); background:#0f1116; }
   header h1 { margin:0 0 4px; font-size:14px; } header .frontier { color:var(--dim); }
   .main { flex:1; display:grid; grid-template-columns:1fr; overflow:hidden; }
-  .main.withdoc { grid-template-columns:minmax(240px,1fr) 2fr; }
+  .main.withdoc { grid-template-columns:minmax(320px,1.1fr) 1.5fr; }
+  .doc .atarget { display:block; }
+  .doc .atarget.flash { animation: aflash 0.9s ease-out; }
+  @keyframes aflash { from { background:var(--focus); color:#14161a; } to { background:transparent; color:var(--dim); } }
   .doc { overflow-y:auto; padding:14px 16px; border-right:1px solid var(--edge); background:var(--panel); white-space:pre-wrap; color:var(--dim); font-size:12px; }
   .wrap { overflow-y:auto; padding:10px 14px 18px; }
   table { border-collapse:collapse; width:100%; }
@@ -52,6 +64,7 @@
   footer kbd { background:var(--chip); border:1px solid var(--edge); border-radius:4px; padding:1px 5px; color:var(--ink); }
   #arm { color:var(--warn); }
   .playmark { opacity:.45; margin-left:.35em; }
+  .flagmark { color:#e8b84b; font-weight:700; margin-left:.4em; }
   .playmark.on { opacity:1; color:#6ee7a8; font-weight:700; }
   /* Which clip of a multi-clip row is sounding. A row that toggles between two
      takes is unjudgeable without this: the human hears a difference and cannot
@@ -68,7 +81,7 @@
   <div class="wrap"><table><thead id="thead"></thead><tbody id="rows"></tbody></table></div>
 </div>
 <footer>
-  <div><kbd>space</kbd> play row <span id="audiohint" hidden></span>· <span id="pickhint"></span> · <kbd>x</kbd> unusable · <kbd>0</kbd> clear · <kbd>↑↓</kbd> move · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
+  <div><kbd>space</kbd> play row<span id="autohint" hidden></span> <span id="audiohint" hidden></span>· <span id="pickhint"></span> · <kbd>x</kbd>/<kbd>del</kbd> unusable<span id="flaghint"></span> · <kbd>hold ⇧</kbd>+<kbd>1-5</kbd> multi, release to advance · <kbd>0</kbd> clear · <kbd>↑↓</kbd> move · <kbd>c</kbd> note · <kbd>e</kbd> escalate · <kbd>⏎</kbd> submit</div>
   <div><span id="arm"></span> <span id="count"></span></div>
 </footer>
 <script>
@@ -78,6 +91,11 @@ const cols = (head.columns || []).slice(0, 5);      // the SHARED answer set —
 const metaCols = head.meta || [];                    // extra display-only columns, e.g. who / class
 const items = PAYLOAD.batch || [];                   // each: { label, meta?, note?, choice?, choices? }
 const MULTI = !!head.multi;                          // 1-5 toggles instead of pick-and-advance
+const AUTOPLAY = !!head.autoplay;                    // advancing onto a row plays it, no space needed
+// head.flags: extra one-key marks a row can carry beyond the answer columns —
+// [{key:'l', label:'laugh', field:'laugh'}]. Each toggles in place and rides out
+// on its own field, so a board can record a reaction without spending a column.
+const FLAGS = (head.flags || []).filter(f => f && f.key && f.field);
 
 // An empty choices[] means UNANSWERED and stays that way. A row the human never touched is
 // never a disposition — the caller is handed it in unanswered[] instead. `unusable` is a
@@ -88,23 +106,55 @@ const state = items.map(it => ({
   unusable: !!it.unusable,
   note: it.note || null,
   escalate: false,
+  flags: Object.fromEntries(FLAGS.map(f => [f.field, !!it[f.field]])),
 }));
-const answeredAt = i => state[i].choices.length > 0 || state[i].unusable;
+const answeredAt = i => state[i].choices.length > 0 || state[i].unusable
+  || FLAGS.some(f => f.disposes && state[i].flags[f.field]);
 let focus = 0, armed = false;
 
 function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 document.getElementById('title').textContent = head.title || 'grid — one row per item';
 document.getElementById('frontier').textContent = head.frontier || '';
+if (AUTOPLAY){ const h=document.getElementById('autohint'); h.hidden=false; h.textContent=' (next row plays itself)'; }
+document.getElementById('flaghint').innerHTML =
+  FLAGS.map(f => ' · <kbd>'+esc(f.key)+'</kbd> '+esc(f.label)).join('');
 document.getElementById('pickhint').innerHTML = MULTI
   ? '<kbd>1-5</kbd> toggle tags (several per row)'
   : '<kbd>1-5</kbd> pick column + advance';
+function slug(s){ return String(s).replace(/[^a-z0-9]+/gi,'-').toLowerCase(); }
+// seed alpha (anchor-scroll), ported from board.html: wrap the first occurrence of each row's
+// anchor text in a scroll target, so focusing a row can steer the doc pane. Rows without an
+// anchor, or anchors absent from the doc, are a graceful no-op.
+function buildDoc(){
+  let html = esc(PAYLOAD.docText || '');
+  const seen = new Set();
+  items.forEach(it => {
+    if (it.anchor == null || seen.has(it.anchor)) return;
+    seen.add(it.anchor);
+    const needle = esc(it.anchor);
+    const at = html.indexOf(needle);
+    if (at < 0) return;
+    html = html.slice(0, at) + '<span class="atarget" id="anch-'+slug(it.anchor)+'">'
+         + needle + '</span>' + html.slice(at + needle.length);
+  });
+  return html;
+}
+function anchorScroll(i){
+  const a = items[i] && items[i].anchor;
+  if (a == null) return;
+  const el = document.getElementById('anch-'+slug(a));
+  if (!el) return;
+  el.scrollIntoView({ block:'center', behavior:'smooth' });
+  el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+}
 if (PAYLOAD.docText) {
   document.getElementById('doc').hidden = false;
-  document.getElementById('doc').textContent = PAYLOAD.docText;
+  document.getElementById('doc').innerHTML = buildDoc();
   document.getElementById('main').classList.add('withdoc');
 }
 
 function render(){
+  checkpoint();
   const thead = document.getElementById('thead');
   thead.innerHTML = '<tr><th>item</th>'
     + metaCols.map(m => '<th>' + esc(m.label) + '</th>').join('')
@@ -135,7 +185,10 @@ function render(){
           + (s.choices.includes(c.key)?' on':'') + '">' + (ci+1) + '</span></td>').join('')
       + '<td>' + (s.unusable?'<span class="dead">✗ unusable</span> ':'')
               + (s.note?'<span class="note">✎ '+esc(s.note)+'</span> ':'')
-              + (s.escalate?'<span class="escmark">▸</span>':'') + '</td>';
+              + (s.escalate?'<span class="escmark">▸</span>':'')
+              + FLAGS.filter(f => s.flags[f.field])
+                     .map(f => '<span class="flagmark">'+esc(f.label)+'</span>').join(' ')
+              + '</td>';
     body.appendChild(tr);
   });
 
@@ -146,6 +199,7 @@ function render(){
     + (dead?' · '+dead+' unusable':'');
   document.getElementById('arm').textContent = armed ? '⏎ again to submit — '+open+' still open' : '';
   const f = document.querySelector('tr.focus'); if (f) f.scrollIntoView({block:'nearest'});
+  anchorScroll(focus);   // seed alpha — the doc pane follows the focused row
 }
 
 // Audio playback. Space plays the focused row and cycles its clips on repeat;
@@ -184,18 +238,44 @@ const HAS_AUDIO = (PAYLOAD.batch || []).some(it => (it.audio || []).length);
 // Multi mode cannot advance — the human is still adding tags to this row — so it toggles
 // in place and leaves the move to ↑↓. Marking a row unusable clears its columns: a
 // defective item has no timbre to report, and a stale tag under ✗ would be read as one.
-function pick(n){
+// Set while shift is down and at least one column was added, so releasing
+// shift can advance exactly once — the row is finished when the hand lets go.
+let heldPicks = false;
+
+function pick(n, add){
   const c = cols[n-1]; if (!c) return;
   const s = state[focus];
+  // add: name a second thing about this row without leaving it. A clip can be
+  // two categories at once, and holding shift says so without costing the
+  // one-key-per-row rhythm the plain tap buys.
+  if (add && !MULTI){
+    const at = s.choices.indexOf(c.key);
+    if (at >= 0) s.choices.splice(at, 1); else { s.choices.push(c.key); s.unusable = false; }
+    heldPicks = true; armed = false; render(); return;
+  }
   if (MULTI){
     const at = s.choices.indexOf(c.key);
     if (at >= 0) s.choices.splice(at, 1); else { s.choices.push(c.key); s.unusable = false; }
   } else {
     s.choices = [c.key]; s.unusable = false;
-    focus = Math.min(items.length-1, focus+1);
+    const next = Math.min(items.length-1, focus+1);
+    const moved = next !== focus;
+    focus = next;
+    if (AUTOPLAY && moved) { stopAudio(); armed = false; render(); playRow(focus); return; }
   }
   armed = false; render();
 }
+
+// Releasing shift ends a multi-pick and moves on, so holding it reads as
+// "this row is several things" and letting go reads as "done, next".
+document.addEventListener('keyup', (e) => {
+  if (e.key !== 'Shift' || !heldPicks) return;
+  heldPicks = false;
+  const next = Math.min(items.length-1, focus+1);
+  const moved = next !== focus;
+  focus = next; armed = false; stopAudio(); render();
+  if (AUTOPLAY && moved) playRow(focus);
+});
 
 document.addEventListener('keydown', (e) => {
   const k = e.key;
@@ -208,16 +288,47 @@ document.addEventListener('keydown', (e) => {
     if (open && !armed){ armed=true; render(); e.preventDefault(); return; }
     submit(); e.preventDefault(); return;
   }
-  if (k>='1' && k<='5'){ pick(Number(k)); return; }
-  if (k==='0'){ state[focus].choices=[]; state[focus].unusable=false; armed=false; render(); return; }
-  if (k==='x'){ const s=state[focus]; s.unusable=!s.unusable; if(s.unusable) s.choices=[];
-                focus=Math.min(items.length-1,focus+1); armed=false; render(); return; }
+  {
+    // e.code, not e.key: shift+1 arrives as '!' on a US layout and would never
+    // match a digit test.
+    const m = /^Digit([1-5])$/.exec(e.code || '');
+    if (m || (k>='1' && k<='5')){
+      pick(Number(m ? m[1] : k), e.shiftKey);
+      e.preventDefault(); return;
+    }
+  }
+  if (k==='0'){ const s0=state[focus]; s0.choices=[]; s0.unusable=false;
+                FLAGS.forEach(f => s0.flags[f.field]=false); armed=false; render(); return; }
+  if (k==='x' || k==='Delete' || k==='Backspace'){ const s=state[focus]; s.unusable=!s.unusable; if(s.unusable) s.choices=[];
+                const nx=Math.min(items.length-1,focus+1); const mv=nx!==focus; focus=nx; armed=false;
+                stopAudio(); render(); if (AUTOPLAY && mv) playRow(focus); return; }
   if (k==='e'){ state[focus].escalate=!state[focus].escalate; armed=false; render(); return; }
+  {
+    const f = FLAGS.find(f => f.key === k);
+    if (f){
+      const s0 = state[focus];
+      s0.flags[f.field] = !s0.flags[f.field];
+      // A disposing flag IS the verdict. It answers the row the way x does, so
+      // the hand never has to press twice to say "not this, next".
+      if (f.disposes && s0.flags[f.field]){
+        // excludes:false says this mark is a CATEGORY, not a rejection — a clip
+        // can be a laugh and still be the thing the columns are asking about.
+        // It answers the row and advances without wiping the column pick.
+        if (f.excludes !== false){ s0.unusable = true; s0.choices = []; }
+        const nx = Math.min(items.length-1, focus+1); const mv = nx !== focus;
+        focus = nx; armed = false; stopAudio(); render();
+        if (AUTOPLAY && mv) playRow(focus);
+        return;
+      }
+      armed=false; render(); return;
+    }
+  }
   if (k==='c'){ const t=window.prompt('Note on '+items[focus].label+':', state[focus].note||''); if(t!=null){ state[focus].note=t.trim()||null; } armed=false; render(); return; }
   armed=false; render();   // any other key cancels the arm
 });
 
-function submit(){
+// Build the payload once, so a checkpoint and a submit can never disagree.
+function payload(){
   // choice/choice_label/choice_index stay populated from the FIRST pick so a single-answer
   // caller reads an unchanged payload; choices[] is the full set and is what multi callers read.
   const dispositions = items.map((it,i)=>{
@@ -227,13 +338,31 @@ function submit(){
     return { label:it.label, choice: ci<0?null:cols[ci].key, choice_label: ci<0?null:cols[ci].label,
              choice_index: ci<0?null:ci,
              choices: idx.map(n=>cols[n].key), choice_labels: idx.map(n=>cols[n].label),
-             unusable: s.unusable, note:s.note||null, escalate:s.escalate };
+             unusable: s.unusable, note:s.note||null, escalate:s.escalate,
+             ...Object.fromEntries(FLAGS.map(f => [f.field, !!s.flags[f.field]])) };
   });
   const by_choice = {}; cols.forEach(c => { by_choice[c.key] = items.filter((_,i)=>state[i].choices.includes(c.key)).map(it=>it.label); });
   const unanswered = items.filter((_,i)=>!answeredAt(i)).map(it=>it.label);
   const unusable = items.filter((_,i)=>state[i].unusable).map(it=>it.label);
   const escalated = items.filter((_,i)=>state[i].escalate).map(it=>it.label);
-  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dispositions,by_choice,unanswered,unusable,escalated})})
+  const flagged = Object.fromEntries(FLAGS.map(f =>
+    [f.field, items.filter((_,i)=>state[i].flags[f.field]).map(it=>it.label)]));
+  return {dispositions,by_choice,unanswered,unusable,escalated,...flagged};
+}
+
+// A board of 160 rows is an hour of somebody's attention. Nothing but a written
+// file survives a dead tab or a reaped server, so every pick writes one.
+let ckptTimer = null;
+function checkpoint(){
+  clearTimeout(ckptTimer);
+  ckptTimer = setTimeout(() => {
+    fetch('/checkpoint',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(payload())}).catch(()=>{});
+  }, 250);
+}
+
+function submit(){
+  fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload())})
     .then(()=>{document.body.innerHTML='<div style="padding:40px;font:16px ui-monospace">Submitted — close this tab.</div>';});
 }
 render();
