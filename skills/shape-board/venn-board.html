@@ -27,6 +27,8 @@
   .item .badge { font-weight:700; margin-right:6px; }
   .item .note { color:var(--custom); font-size:11px; }
   .viz { position:relative; overflow:auto; padding:16px; }
+  @media (max-width:1100px) { .viz { zoom:.72; } }
+  @media (max-width:820px)  { .viz { zoom:.58; } }
   .circle { position:absolute; top:60px; width:300px; height:300px; border-radius:50%; border:2px solid; opacity:.9; }
   .circA { left:70px; border-color:var(--a); }
   .circB { left:250px; border-color:var(--b); }

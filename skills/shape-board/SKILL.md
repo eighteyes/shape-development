@@ -288,6 +288,44 @@ control can, it is a disposition and belongs on a letter. Read it before adding 
 It supersedes `SHAPE-primitives.md`, whose flat twelve-primitive list had no slot for the lens
 layer and was consequently bypassed by every board built after it.
 
+## Responsive floor — 700px, no horizontal page scroll
+
+A board is read in a browser snapped to half a monitor, beside a terminal. **700px
+wide is the floor.** Phone and tablet are out of scope; do not add breakpoints for
+them. The single test: at 700px the page has no horizontal scrollbar and nothing
+is clipped.
+
+**Every layout track needs a zero floor or an explicit minimum you have checked
+against 700.** A bare `1fr` or `2fr` grid track carries a min-content floor, so a
+wide table inside it pushes the whole grid past the viewport and the scrollbar
+appears on `<body>` rather than on the pane that owns the overflow.
+
+    bad   grid-template-columns: minmax(320px,1.1fr) 1.5fr
+    good  grid-template-columns: minmax(240px,1.1fr) minmax(0,1.5fr)
+
+**Flex columns shrink; they do not hold a floor each.** `flex:1 0 300px` with
+`min-width:300px` multiplies: three columns demand 900px before the gutters. Use
+`flex:1 1 0` with a minimum small enough that the expected column count fits, and
+let the container's `overflow-x:auto` absorb anything beyond that.
+
+    bad   .col { flex:1 0 300px; min-width:300px }
+    good  .col { flex:1 1 0;     min-width:200px }
+
+**Overflow belongs to the pane, not the page.** The scrolling element is the doc
+pane, the table wrap, or the column strip. A table that cannot shrink gets
+`overflow:auto` on its own wrapper, so the header and footer stay put.
+
+**Fixed-geometry diagrams scale, they do not scroll.** Absolutely positioned
+artwork at fixed px (a venn, a field plot) cannot reflow. Step it down with `zoom`
+at width breakpoints rather than handing the reader a scrollbar on a picture.
+
+**No `<meta name="viewport">` is required.** These boards are desktop-browser
+tools. The tag only affects mobile rendering, which is out of scope.
+
+**Check the arithmetic, not the vibe.** Add up the minimums along the widest row —
+doc floor plus every column plus every gutter. If the total exceeds 700, the board
+breaks; the browser will not tell you until someone is mid-sitting.
+
 ## Writing the cards — every question stands alone
 
 The human reads one card at a time, in a browser, possibly hours after the work
