@@ -27,7 +27,10 @@ result to stdout. `WK_BOARD_TEMPLATE` selects the template:
   batch. **An untouched row is never a decision**: it rides out in `unanswered[]` with
   `choice:null`, and the first `⏎` arms (`⏎ again to submit — N still open`) rather than
   submitting while any row is open — so silence cannot be read as a pick. `head.meta` adds
-  display-only columns (who, class, cost) beside the label. `0` clears without advancing.
+  display-only columns (who, class, cost) beside the label. `batch[].anchor` ports seed alpha's
+  context-follow from the Q&A board: give a row an anchor string that appears in `docText` and the
+  doc pane scrolls that section into view and flashes it as the row takes focus — the way to carry
+  a paragraph of evidence per row when the label cell is `white-space:nowrap` and holds one line. `0` clears without advancing.
   Payload: `{docText:"", head:{title,frontier,columns:[{key,label}],meta?:[{key,label}]},
   batch:[{label, audio?:[url...], meta?:{key:val}, note?, choice?}]}` (`choice` re-enters a prior
   answer, so a relaunch resumes). **Rows carry audio**: `space` plays the row, media served as
@@ -195,6 +198,87 @@ that panel** rather than let a board POST into the void — only `tour-board-sta
 qualifies today. Everything is validated and staged to a temp file **before** the running board is
 stopped, so a typo'd payload or a wrong template name leaves the board you were using untouched.
 
+## Remote control — a second process drives the board
+
+A running board can be steered by something that is not the browser in front of
+it. Built for the C100 macro pad (`c100-grid --remote URL` in the `c100`
+project points a pad app at a live board), but the channel is generic: anything
+that can speak HTTP can read the board's current state and queue it a
+keystroke.
+
+**Off by default, and named plainly.** Set `WK_BOARD_REMOTE=1` on `serve.mjs`
+to turn it on; both endpoints below 404 when it is unset. A board serving
+something private must not grow a control channel just because the feature
+exists.
+
+**The endpoints**, both gated on `WK_BOARD_REMOTE`:
+
+```
+GET  /state
+  → before any checkpoint has landed:
+      { head: <payload.head>, batch: <payload.batch> }
+  → once at least one checkpoint has landed:
+      { head: <payload.head>, dispositions: <last checkpoint's dispositions>,
+        focus: <last checkpoint's focus, or 0> }
+
+POST /remote   { key: "ArrowDown" }
+  → queues one keystroke; { ok: true } (or 400 on bad JSON / missing key)
+
+GET  /remote
+  → drains and returns the queue: { keys: [...] }   (page-side poll only)
+```
+
+**How it works, in two sentences.** The page already POSTed `/checkpoint` on
+every render with the exact payload it would submit, so the server just holds
+the last one in memory and serves it back as `/state` — the page learned
+nothing about being mirrored. A remote key arrives at `POST /remote`, sits in
+an in-memory queue, and is drained by the page's own `GET /remote` poll and
+dispatched through its existing `keydown` listener as a genuine
+`KeyboardEvent` — so a remote press cannot drift from a typed one; there is no
+second copy of the key logic to fall out of sync.
+
+**Only `grid-board.html` has the page-side poll** (`pollRemote()`, on a
+250ms `setInterval`, the same cadence as its own checkpoint debounce). Every
+other template answers `/state` — the read half is one-way against them — but
+posts to `/remote` go nowhere: nothing on those pages drains the queue.
+
+**The limit a caller will hit.** grid-board has no jump-to-row. Digits, `x`
+and `e` all act on `state[focus]` — the page's own cursor — moved only by
+`ArrowUp`/`ArrowDown`. A remote caller that wants row N has to send that many
+`ArrowUp`/`ArrowDown` presses first, then the disposition key. Flag keys
+(`head.flags`) are not in grid-board's keyboard vocabulary at all (only
+digits, `x`, `e`, `0`, the arrows and Enter fire), so a remote caller has no
+way to set one.
+
+**Worked example** — serve a grid-board with the gate on, read its state, post
+a key, watch focus move. Something has to have the page open and polling
+(`/remote` is one-way against a page nobody loaded — see above), so leave the
+browser auto-open on:
+
+```bash
+cat > /tmp/remote-demo.json <<'EOF'
+{"docText":"","head":{"title":"demo","columns":[{"key":"y","label":"yes"},{"key":"n","label":"no"}]},
+ "batch":[{"label":"row one"},{"label":"row two"},{"label":"row three"}]}
+EOF
+WK_BOARD_REMOTE=1 WK_BOARD_PORT=8931 WK_BOARD_TEMPLATE=grid-board.html \
+  node "$SKILL/serve.mjs" /tmp/remote-demo.json > /tmp/remote-demo.result.json 2>/tmp/remote-demo.log &
+sleep 2                                                                # let the page load and start polling
+curl -s http://localhost:8931/state                                  # {"head":...,"batch":[...]}, no checkpoint yet
+curl -s -X POST http://localhost:8931/remote -d '{"key":"1"}' \
+  -H 'Content-Type: application/json'                                 # {"ok":true}
+sleep 1                                                                # page polls /remote, picks column 1, checkpoints
+curl -s http://localhost:8931/state                                  # dispositions present, row one -> "y", focus:1
+kill %1
+```
+
+Verified against the running server: `/state` moved from `batch` (no
+checkpoint yet) to `dispositions` with row one's `choice:"y"` and `focus:1`
+after the single posted `"1"`.
+
+**This directory is not version-controlled.** An edit to `serve.mjs` or a
+template here has nothing to roll back to — check what you are about to
+overwrite before you save over it.
+
 ## Composition, not templates
 
 `SHAPE-layers.md` defines the three layers every board is built from — **view** (how data becomes
@@ -203,6 +287,55 @@ the human asserts, owns the letters). The governing law is that a lens can never
 control can, it is a disposition and belongs on a letter. Read it before adding a board or a key.
 It supersedes `SHAPE-primitives.md`, whose flat twelve-primitive list had no slot for the lens
 layer and was consequently bypassed by every board built after it.
+
+## Writing the cards — every question stands alone
+
+The human reads one card at a time, in a browser, possibly hours after the work
+that produced it. Assume they carry no context. No card may depend on having read
+a previous card, this session's chat, or the code.
+
+**Each card restates its own subject.** No pronoun pointing outward — no "it",
+"this", "that approach", "the above". Name the thing every time, even where the
+repetition reads clumsy on the page.
+
+    bad   Should it also handle the empty case?
+    good  Should parseWindow() return null when the input string is empty?
+
+**Plain-language cap.** No jargon, acronym, or project-coined term without a gloss
+of three words or fewer, inline, the first time it appears on that card. A term
+that cannot be glossed in three words does not belong in the question — put it in
+`docText` and ask about its effect instead.
+
+    bad   Keep the frontier latent, or queue it?
+    good  Keep unasked follow-up questions hidden until needed, or show all now?
+
+**Choice labels name an outcome, not a term of art.** The human picks what
+happens, not what it is called.
+
+    bad   [ Eager ]  [ Lazy ]  [ Hybrid ]
+    good  [ Load everything at startup ]  [ Load each item on first use ]
+          [ Load the first page at startup, the rest on scroll ]
+
+**`what_changes` states what becomes true if that choice is picked** — one clause,
+concrete, same plain register. Never a restatement of the label.
+
+**Push context into `docText`, never into the question.** The doc pane is the
+context channel and it is on screen the whole time. Background, prior decisions,
+definitions, and the shape so far go there; the card carries the ask alone. Set
+`anchor` to the doc element the card probes so the human sees the subject without
+the question having to describe it.
+
+    docText   ...windowing: the board shows N cards at a time, appending more
+              as the human answers...
+    anchor    "windowing:1"
+    card      Should the window grow past 12 cards when answers come fast?
+
+A card needing a sentence of setup is two things: an addition to `docText`, and a
+shorter question.
+
+**Check before serving.** Read each card as though it is the only thing you have
+seen from this project. If you cannot answer it, or cannot tell what picking a
+given choice does, rewrite it.
 
 ## Q&A board — contract
 
@@ -418,8 +551,21 @@ Env: `WK_BOARD_GEN=claude` enables server-side generation; `WK_BOARD_GEN_MODEL` 
 `WK_BOARD_PORT`, `WK_BOARD_CHAN` (flush-file dir). Keyboard: `1-5` toggle · `s/c/e/a/?` dispositions ·
 `x` force-deepen now · `d` full-depth inspector · `↑↓` scroll/retrieve · `⏎` finish.
 
-**Agent-side:** launch in the background and let the harness wake you on exit — the `/finish` (exit 0)
-IS the wake signal, and a stale-tab-safe port matters (see seed β). Generation and reconcile are
+**Agent-side:** launch it detached and wake on `result.json`, with a persistent Monitor:
+
+```
+Monitor({
+  command: 'until [ -s result.json ]; do curl -s -o /dev/null --max-time 2 "$URL" || { echo "CHANNEL GONE"; exit 1; }; sleep 3; done; echo "FINISHED result.json"',
+  description: 'shape-board live channel',
+  persistent: true,
+  timeout_ms: 1000,
+})
+```
+
+`persistent: true` is REQUIRED, and no `timeout_ms` substitutes for it — the channel's whole
+reason to exist is a no-downtime interview, and `timeout_ms` caps at 3600000ms (one hour), so any
+timed watch dies on a long interview. One `/finish` is the only wake, so the command exits
+after it. A stale-tab-safe port still matters (see seed β). Generation and reconcile are
 self-contained in the server; the agent need only serve and read `result.json` on exit.
 
 ## Async loop — many one-shot boards, agent off the console (seed β)
@@ -466,8 +612,61 @@ ps -o ppid= -p <pid>                                               # prints 1, o
 kill). Whichever route: **`ppid=1` is the check, and it is not optional.** `nohup cmd &` alone
 only reparents once the launching shell exits.
 
-Then wake on the result file — `Monitor` on `test -s result-N.json`, or poll it. Do NOT wait on
-the process; you no longer own it, so its exit is not your signal.
+**Check `ppid` on the SERVER, not on the wrapper.** `nohup run-board.sh & disown` reparents the
+*wrapper* to init while `node` stays a child of it, inside the process group the harness reaps —
+so the wrapper reads `ppid=1`, the check passes, and the board still dies mid-wait. The tell is a
+`board.log` whose last line is "waiting for human submit" beside a zero-byte result. `pgrep -f
+'serve.mjs.*<your-payload>'` and read THAT pid's ppid. macOS has no `setsid(1)`, so the reliable
+route is a double-fork into a new session:
+
+```python
+import os, sys
+if os.fork() > 0: sys.exit(0)
+os.setsid()
+if os.fork() > 0: sys.exit(0)
+os.environ["WK_BOARD_OUT"] = "<abs path>"      # survives without a shell redirect
+os.execv("/opt/homebrew/bin/node", ["node", "<skill>/serve.mjs", "<payload>"])
+```
+
+Setting `WK_BOARD_OUT` matters here: with no shell holding the redirect, it is the only path the
+submit lands on. (782a7088)
+
+Then wake on the result file. Do NOT wait on the process — you no longer own it, so its exit
+is not your signal. Arm ONE persistent Monitor over the whole sequence rather than a fresh
+watch per round:
+
+```
+Monitor({
+  command: 'D=<DIR>; while true; do for f in "$D"/result-*.json; do [ -s "$f" ] && [ ! -e "$f.seen" ] && ! pgrep -f "serve.mjs.*$(basename $(dirname $f))" >/dev/null && { : > "$f.seen"; echo "READY $f"; }; done; curl -s -o /dev/null --max-time 2 "$URL" || echo "BOARD GONE — no server on $URL"; sleep 3; done',
+  description: 'shape-board results in <DIR>',
+  persistent: true,
+  timeout_ms: 1000,
+})
+```
+
+`persistent: true` is REQUIRED and is the whole point; no `timeout_ms` substitutes for it. The
+board waits on a human, and a human takes minutes to hours — the same reason `run_in_background:
+true` reaps the board reaps a timed watch. The default deadline is 5 minutes and the MAXIMUM is
+3600000ms — one hour — so a timed watch dies on a long round whatever you set, and a killed watch
+is silent in exactly the way a thinking human is. `timeout_ms` is ignored under `persistent` but
+the schema demands a value; pass anything.
+
+**Gate on the SERVER EXITING, not on the result file being non-empty.** `serve.mjs` writes
+`WK_BOARD_OUT` atomically on every `/checkpoint` (serve.mjs:129), so that file goes non-empty at
+the human's FIRST keypress and holds a mid-sitting snapshot from then on. A monitor testing only
+`[ -s "$f" ]` fires immediately and reads a board with most rows still `choice:null` — which is
+indistinguishable from a board the human submitted blank. Seven fully-rated boards were read as
+empty or barely-rated across one session on exactly this, and the session stopped work believing
+the human had rejected everything. `serve.mjs` exits after its one submit, so the `pgrep` leg
+above is the real signal; the non-empty test alone is a false green. Cousin of
+`hitl/submit-goes-to-stdout`, which is the same mechanism seen from the write side.
+
+The `.seen` marker is what makes one arm cover N rounds: each result announces itself once, so
+step 6 loops without re-arming. `TaskStop` it when the human's disposition ends the loop.
+
+**Silence is not success.** An empty `result-N.json` reads as "the human submitted nothing"
+whether the board is waiting or dead. The `curl` leg is not optional — without it a board that
+never came up is indistinguishable from one nobody has answered yet.
 
 Never re-serve without checking for a prior result first (see the truncation note under Health):
 a relaunch that reuses the same redirect target destroys a completed round before anyone reads it.
@@ -544,6 +743,23 @@ carries this protocol:
   every row, suspect the BOARD before the human.** A surface that can only produce uniformity
   will. (session 23f66da5; rule in `pb meta workflow`, authoring cousin of the uniform-column
   rule in `meta/failure-modes`.)
+
+- **Board the ARTEFACT, not the thing that contains it.** A judgement about a defect —
+  noise, an artefact, a seam — does not need the whole work it sits inside. Two boards asking
+  for a room-tone rating over 45-60s musical renders were abandoned by the human as taking too
+  long ("i can't do duels for noise, takes too long"); extracting each render's quietest four
+  seconds, normalising them to one level so only character carried signal, and boarding those
+  got a full answer in sixteen seconds. The extraction is also the sharper instrument: the
+  isolated floors ranked the conditions differently from the full renders, and the difference
+  was the finding — a louder floor made of quiet VOICE masks room tone that a quieter floor
+  exposes. **Normalise the extracts**, or the loudest one is identifiable and the blind measures
+  nothing. Ask what the human is actually listening FOR, then serve only that.
+
+- **Never `pkill` a served board before reading its result.** A submit is unrecoverable human
+  work and the server writes it on the human's Enter, not on exit. Check `WK_BOARD_OUT` (and the
+  serve log's last line) FIRST — "waiting for human submit" means nothing landed and the kill is
+  safe; anything else means you are about to destroy a sitting. This session killed a duel while
+  swapping instruments and only checked afterwards that it had been empty.
 
 - **A relaunch wiped the previous run's result** — a launcher that does
   `node serve.mjs payload.json > result.json` truncates `result.json` the instant the
